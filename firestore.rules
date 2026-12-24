@@ -1,0 +1,381 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Helpers ----------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.matches('^[0-9]{6}$');
+    }
+
+    function isValidGunId(gunId) {
+      return gunId in ['pistol', 'rifle', 'smg', 'shotgun', 'sniper'];
+    }
+
+    // Admin is determined strictly by Firestore role field OR verified bootstrapped owner email
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        ) ||
+        (
+          'email' in request.auth.token &&
+          'email_verified' in request.auth.token &&
+          request.auth.token.email == 'musaalibbbb1@gmail.com' &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    // Enforce active ban restriction on match creation/joining at the server layer
+    function isNotBanned() {
+      return isSignedIn() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !(
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banned == true &&
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banDuration == 'permanent' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banUntilMillis > request.time.toMillis()
+          )
+        )
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+
+    function isValidUser(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.photo is string && data.photo.size() <= 500 &&
+             data.role in ['player', 'admin'] &&
+             data.banned is bool &&
+             data.banReason is string && data.banReason.size() <= 300 &&
+             data.banDuration in ['none', '1d', '7d', 'permanent'] &&
+             data.banUntilMillis is int && data.banUntilMillis >= 0 && data.banUntilMillis <= 9999999999999 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.lastSeen is timestamp && data.lastSeen <= request.time &&
+             data.deviceModel is string && data.deviceModel.size() <= 120 &&
+             isValidGunId(data.selectedGun) &&
+             data.ownedGuns is list && data.ownedGuns.size() >= 1 && data.ownedGuns.size() <= 10 &&
+             data.ownedGuns.hasOnly(['pistol', 'rifle', 'smg', 'shotgun', 'sniper']) &&
+             data.selectedGun in data.ownedGuns &&
+             data.kills is int && data.kills >= 0 && data.kills <= 10000000 &&
+             data.deaths is int && data.deaths >= 0 && data.deaths <= 10000000 &&
+             data.matches is int && data.matches >= 0 && data.matches <= 10000000 &&
+             data.shots is int && data.shots >= 0 && data.shots <= 100000000 &&
+             data.hits is int && data.hits >= 0 && data.hits <= 100000000 &&
+             data.coins is int && data.coins >= 0 && data.coins <= 10000000;
+    }
+
+    function isValidGunConfig(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.damage is int && data.damage >= 1 && data.damage <= 200 &&
+             data.fireRateMs is int && data.fireRateMs >= 50 && data.fireRateMs <= 3000 &&
+             data.magSize is int && data.magSize >= 1 && data.magSize <= 120 &&
+             data.reloadTimeMs is int && data.reloadTimeMs >= 300 && data.reloadTimeMs <= 6000 &&
+             data.recoil is number && data.recoil >= 0 && data.recoil <= 30 &&
+             data.spread is number && data.spread >= 0 && data.spread <= 30 &&
+             data.price is int && data.price >= 0 && data.price <= 50000 &&
+             data.enabled is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidRoom(data) {
+      return isValidRoomCode(data.code) &&
+             data.status in ['waiting', 'active', 'finished'] &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80 &&
+             isValidGunId(data.hostGun) &&
+             data.hostReady is bool &&
+             data.hostHealth is int && data.hostHealth >= 0 && data.hostHealth <= 100 &&
+             data.hostKills is int && data.hostKills >= 0 && data.hostKills <= 500 &&
+             data.hostDeaths is int && data.hostDeaths >= 0 && data.hostDeaths <= 500 &&
+             data.hostShots is int && data.hostShots >= 0 && data.hostShots <= 10000 &&
+             data.hostHits is int && data.hostHits >= 0 && data.hostHits <= 10000 &&
+             data.hostConnected is bool &&
+             data.guestUid is string && data.guestUid.size() <= 128 &&
+             data.guestName is string && data.guestName.size() <= 80 &&
+             isValidGunId(data.guestGun) &&
+             data.guestReady is bool &&
+             data.guestHealth is int && data.guestHealth >= 0 && data.guestHealth <= 100 &&
+             data.guestKills is int && data.guestKills >= 0 && data.guestKills <= 500 &&
+             data.guestDeaths is int && data.guestDeaths >= 0 && data.guestDeaths <= 500 &&
+             data.guestShots is int && data.guestShots >= 0 && data.guestShots <= 10000 &&
+             data.guestHits is int && data.guestHits >= 0 && data.guestHits <= 10000 &&
+             data.guestConnected is bool &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             (data.memberUids.size() == 0 || data.memberUids[0] is string) &&
+             data.durationSec is int && data.durationSec >= 30 && data.durationSec <= 600 &&
+             data.startedAtMillis is int && data.startedAtMillis >= 0 && data.startedAtMillis <= 9999999999999 &&
+             data.winnerUid is string && data.winnerUid.size() <= 128 &&
+             data.lastHitNote is string && data.lastHitNote.size() <= 160 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMatch(data) {
+      return data.mode in ['practice', 'multiplayer'] &&
+             data.roomCode is string && data.roomCode.size() <= 16 &&
+             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 2 &&
+             (data.participantUids.size() == 0 || data.participantUids[0] is string) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80 &&
+             data.hostKills is int && data.hostKills >= 0 && data.hostKills <= 500 &&
+             data.hostDeaths is int && data.hostDeaths >= 0 && data.hostDeaths <= 500 &&
+             data.hostShots is int && data.hostShots >= 0 && data.hostShots <= 10000 &&
+             data.hostHits is int && data.hostHits >= 0 && data.hostHits <= 10000 &&
+             isValidGunId(data.hostGun) &&
+             data.guestUid is string && data.guestUid.size() <= 128 &&
+             data.guestName is string && data.guestName.size() <= 80 &&
+             data.guestKills is int && data.guestKills >= 0 && data.guestKills <= 500 &&
+             data.guestDeaths is int && data.guestDeaths >= 0 && data.guestDeaths <= 500 &&
+             data.guestShots is int && data.guestShots >= 0 && data.guestShots <= 10000 &&
+             data.guestHits is int && data.guestHits >= 0 && data.guestHits <= 10000 &&
+             isValidGunId(data.guestGun) &&
+             data.winnerUid is string && data.winnerUid.size() <= 128 &&
+             data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600 &&
+             data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAdminLog(data) {
+      return data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             data.adminEmail is string && data.adminEmail.size() <= 120 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.details is string && data.details.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // ---------- /users/{userId} ----------
+    match /users/{userId} {
+      // Strictly isolate PII (email): only owner or admin can read single profile; only admin can list all users
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // New users ALWAYS start as non-banned "player" (never self-assigned "admin")
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUser(incoming()) &&
+                       incoming().keys().hasAll([
+                         'name', 'email', 'photo', 'role', 'banned', 'banReason', 'banDuration',
+                         'banUntilMillis', 'createdAt', 'lastSeen', 'deviceModel', 'selectedGun',
+                         'ownedGuns', 'kills', 'deaths', 'matches', 'shots', 'hits', 'coins'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'name', 'email', 'photo', 'role', 'banned', 'banReason', 'banDuration',
+                         'banUntilMillis', 'createdAt', 'lastSeen', 'deviceModel', 'selectedGun',
+                         'ownedGuns', 'kills', 'deaths', 'matches', 'shots', 'hits', 'coins'
+                       ]) &&
+                       incoming().role == 'player' &&
+                       incoming().banned == false &&
+                       incoming().banReason == '' &&
+                       incoming().banDuration == 'none' &&
+                       incoming().banUntilMillis == 0 &&
+                       incoming().kills == 0 &&
+                       incoming().deaths == 0 &&
+                       incoming().matches == 0 &&
+                       incoming().shots == 0 &&
+                       incoming().hits == 0 &&
+                       incoming().coins == 300 &&
+                       incoming().ownedGuns == ['pistol'] &&
+                       incoming().selectedGun == 'pistol';
+
+      // Users can NEVER edit role, banned, banReason, banDuration, banUntilMillis, email, or createdAt
+      allow update: if isValidId(userId) && isValidUser(incoming()) && (
+        // Admin moderation action (ban/unban, gun grant/remove, role update)
+        (
+          isAdmin() &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'banned', 'banReason', 'banDuration', 'banUntilMillis',
+            'ownedGuns', 'selectedGun', 'coins', 'lastSeen'
+          ])
+        ) ||
+        // Owner safe profile/heartbeat/stats/store update
+        (
+          isOwner(userId) &&
+          incoming().role == existing().role &&
+          incoming().banned == existing().banned &&
+          incoming().banReason == existing().banReason &&
+          incoming().banDuration == existing().banDuration &&
+          incoming().banUntilMillis == existing().banUntilMillis &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().coins <= existing().coins + 250 &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'photo', 'lastSeen', 'deviceModel', 'selectedGun', 'ownedGuns',
+            'kills', 'deaths', 'matches', 'shots', 'hits', 'coins'
+          ])
+        )
+      );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- /guns/{gunId} ----------
+    match /guns/{gunId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidGunId(gunId) && isAdmin() && isValidGunConfig(incoming()) &&
+                       incoming().keys().hasAll([
+                         'name', 'damage', 'fireRateMs', 'magSize', 'reloadTimeMs',
+                         'recoil', 'spread', 'price', 'enabled', 'updatedAt', 'updatedBy'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'name', 'damage', 'fireRateMs', 'magSize', 'reloadTimeMs',
+                         'recoil', 'spread', 'price', 'enabled', 'updatedAt', 'updatedBy'
+                       ]);
+      allow update: if isValidGunId(gunId) && isAdmin() && isValidGunConfig(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'damage', 'fireRateMs', 'magSize', 'reloadTimeMs',
+                         'recoil', 'spread', 'price', 'enabled', 'updatedAt', 'updatedBy'
+                       ]);
+      allow delete: if isValidGunId(gunId) && isAdmin();
+    }
+
+    // ---------- /rooms/{roomId} ----------
+    match /rooms/{roomId} {
+      // Allow single-code lookup to join a room (contains no PII/email)
+      allow get: if isValidRoomCode(roomId) && isSignedIn();
+      // Scoped list for rejoin (matches whereArrayContains("memberUids", uid)) or admin overview
+      allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.memberUids);
+
+      allow create: if isValidRoomCode(roomId) &&
+                       isSignedIn() &&
+                       isNotBanned() &&
+                       isValidRoom(incoming()) &&
+                       incoming().code == roomId &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().guestUid == '' &&
+                       incoming().status == 'waiting' &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().hostHealth == 100 &&
+                       incoming().guestHealth == 100 &&
+                       incoming().winnerUid == '';
+
+      // Terminal state lock: finished rooms cannot be mutated except by admins
+      allow update: if isValidRoomCode(roomId) && isSignedIn() && isValidRoom(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status != 'finished' &&
+          incoming().code == existing().code &&
+          incoming().hostUid == existing().hostUid &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            // Action: Guest joins an open waiting room (banned users blocked by isNotBanned)
+            (
+              existing().status == 'waiting' &&
+              existing().guestUid == '' &&
+              request.auth.uid != existing().hostUid &&
+              isNotBanned() &&
+              incoming().guestUid == request.auth.uid &&
+              incoming().memberUids == [existing().hostUid, request.auth.uid] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'guestUid', 'guestName', 'guestGun', 'guestReady', 'guestConnected', 'memberUids', 'updatedAt'
+              ])
+            ) ||
+            // Action: Waiting lobby updates (ready toggle, gun pick, reconnect, leave)
+            (
+              existing().status == 'waiting' &&
+              request.auth.uid in existing().memberUids &&
+              incoming().status == 'waiting' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'hostGun', 'hostReady', 'hostConnected',
+                'guestUid', 'guestName', 'guestGun', 'guestReady', 'guestConnected',
+                'memberUids', 'updatedAt'
+              ])
+            ) ||
+            // Action: Host starts match when both players are ready
+            (
+              existing().status == 'waiting' &&
+              request.auth.uid == existing().hostUid &&
+              existing().guestUid != '' &&
+              existing().hostReady == true &&
+              existing().guestReady == true &&
+              incoming().status == 'active' &&
+              incoming().memberUids == existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'startedAtMillis', 'hostHealth', 'guestHealth', 'lastHitNote', 'updatedAt'
+              ])
+            ) ||
+            // Action: Active combat sync (hits, kills, respawn, gun swap, connection state)
+            (
+              existing().status == 'active' &&
+              request.auth.uid in existing().memberUids &&
+              incoming().status == 'active' &&
+              incoming().memberUids == existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'hostGun', 'hostHealth', 'hostKills', 'hostDeaths', 'hostShots', 'hostHits', 'hostConnected',
+                'guestGun', 'guestHealth', 'guestKills', 'guestDeaths', 'guestShots', 'guestHits', 'guestConnected',
+                'lastHitNote', 'updatedAt'
+              ])
+            ) ||
+            // Action: Finish match (terminal state transition)
+            (
+              existing().status == 'active' &&
+              request.auth.uid in existing().memberUids &&
+              incoming().status == 'finished' &&
+              incoming().memberUids == existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'winnerUid', 'hostHealth', 'hostKills', 'hostDeaths', 'hostShots', 'hostHits',
+                'guestHealth', 'guestKills', 'guestDeaths', 'guestShots', 'guestHits', 'lastHitNote', 'updatedAt'
+              ])
+            )
+          )
+        )
+      );
+
+      allow delete: if isValidRoomCode(roomId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().hostUid == request.auth.uid && existing().status == 'waiting')
+      );
+    }
+
+    // ---------- /matches/{matchId} ----------
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && isSignedIn() && (
+        isAdmin() || request.auth.uid in resource.data.participantUids
+      );
+      allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.participantUids);
+      allow create: if isValidId(matchId) && isSignedIn() && isValidMatch(incoming()) &&
+                       request.auth.uid in incoming().participantUids;
+      allow update, delete: if isValidId(matchId) && isAdmin();
+    }
+
+    // ---------- /adminLogs/{logId} ----------
+    match /adminLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAdminLog(incoming()) &&
+                       incoming().adminUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

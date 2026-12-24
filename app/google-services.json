@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "164213467756",
+    "project_id": "gen-lang-client-0870538591",
+    "storage_bucket": "gen-lang-client-0870538591.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:164213467756:android:ef0bda3f03b168a007c649",
+        "android_client_info": {
+          "package_name": "com.aistudio.sightline.kvrzpt"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "164213467756-kdphd1j9oqqubdlt3b8qoft32vn2ole5.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sightline.kvrzpt",
+            "certificate_hash": "a981d733d954210860e691007459be4bf8c26be0"
+          }
+        },
+        {
+          "client_id": "164213467756-8a8f8e08jbmsi5kc33606lk53nlvnbnb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEONGRfNKleskWkniGHPQOQfdK5DNT_fQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "164213467756-8a8f8e08jbmsi5kc33606lk53nlvnbnb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

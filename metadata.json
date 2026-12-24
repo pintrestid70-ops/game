@@ -1,0 +1,6 @@
+{
+  "name": "Sightline AR",
+  "description": "Real-life camera AR tactical shooter with on-device ML Kit pose detection, Google Sign-In, multiplayer rooms, and role-based admin controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

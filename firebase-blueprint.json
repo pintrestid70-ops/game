@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Player account profile, role, moderation status, inventory, and career combat telemetry. Contains PII (email) restricted strictly to owner and admin.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name" },
+        "email": { "type": "string", "description": "Google account email (PII)" },
+        "photo": { "type": "string", "description": "Profile photo URL" },
+        "role": { "type": "string", "enum": ["player", "admin"], "description": "Authorization role enforced by rules" },
+        "banned": { "type": "boolean", "description": "Whether account is currently banned" },
+        "banReason": { "type": "string", "description": "Admin reason for suspension" },
+        "banDuration": { "type": "string", "enum": ["none", "1d", "7d", "permanent"], "description": "Ban duration tier" },
+        "banUntilMillis": { "type": "integer", "description": "Epoch millis when temporary ban expires (0 for none/permanent)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp() immutable creation time" },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp() last activity time" },
+        "deviceModel": { "type": "string", "description": "Android manufacturer and model" },
+        "selectedGun": { "type": "string", "enum": ["pistol", "rifle", "smg", "shotgun", "sniper"], "description": "Equipped weapon ID" },
+        "ownedGuns": { "type": "array", "description": "List of owned weapon IDs (bounded 1..10)" },
+        "kills": { "type": "integer", "description": "Total eliminations" },
+        "deaths": { "type": "integer", "description": "Total times eliminated" },
+        "matches": { "type": "integer", "description": "Total matches played" },
+        "shots": { "type": "integer", "description": "Total shots fired" },
+        "hits": { "type": "integer", "description": "Total body-zone hits landed" },
+        "coins": { "type": "integer", "description": "In-game credits earned from matches" }
+      },
+      "required": [
+        "name", "email", "photo", "role", "banned", "banReason", "banDuration",
+        "banUntilMillis", "createdAt", "lastSeen", "deviceModel", "selectedGun",
+        "ownedGuns", "kills", "deaths", "matches", "shots", "hits", "coins"
+      ]
+    },
+    "GunConfig": {
+      "title": "GunConfig",
+      "description": "Global weapon balance configuration managed by admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "damage": { "type": "integer" },
+        "fireRateMs": { "type": "integer" },
+        "magSize": { "type": "integer" },
+        "reloadTimeMs": { "type": "integer" },
+        "recoil": { "type": "number" },
+        "spread": { "type": "number" },
+        "price": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["name", "damage", "fireRateMs", "magSize", "reloadTimeMs", "recoil", "spread", "price", "enabled", "updatedAt", "updatedBy"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Real-time 2-player AR arena match room keyed by 6-digit code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "status": { "type": "string", "enum": ["waiting", "active", "finished"] },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostGun": { "type": "string", "enum": ["pistol", "rifle", "smg", "shotgun", "sniper"] },
+        "hostReady": { "type": "boolean" },
+        "hostHealth": { "type": "integer" },
+        "hostKills": { "type": "integer" },
+        "hostDeaths": { "type": "integer" },
+        "hostShots": { "type": "integer" },
+        "hostHits": { "type": "integer" },
+        "hostConnected": { "type": "boolean" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestGun": { "type": "string", "enum": ["pistol", "rifle", "smg", "shotgun", "sniper"] },
+        "guestReady": { "type": "boolean" },
+        "guestHealth": { "type": "integer" },
+        "guestKills": { "type": "integer" },
+        "guestDeaths": { "type": "integer" },
+        "guestShots": { "type": "integer" },
+        "guestHits": { "type": "integer" },
+        "guestConnected": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "durationSec": { "type": "integer" },
+        "startedAtMillis": { "type": "integer" },
+        "winnerUid": { "type": "string" },
+        "lastHitNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "code", "status", "hostUid", "hostName", "hostGun", "hostReady", "hostHealth",
+        "hostKills", "hostDeaths", "hostShots", "hostHits", "hostConnected",
+        "guestUid", "guestName", "guestGun", "guestReady", "guestHealth",
+        "guestKills", "guestDeaths", "guestShots", "guestHits", "guestConnected",
+        "memberUids", "durationSec", "startedAtMillis", "winnerUid", "lastHitNote",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Completed match history record saved in matches/{id}.",
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["practice", "multiplayer"] },
+        "roomCode": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostKills": { "type": "integer" },
+        "hostDeaths": { "type": "integer" },
+        "hostShots": { "type": "integer" },
+        "hostHits": { "type": "integer" },
+        "hostGun": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestKills": { "type": "integer" },
+        "guestDeaths": { "type": "integer" },
+        "guestShots": { "type": "integer" },
+        "guestHits": { "type": "integer" },
+        "guestGun": { "type": "string" },
+        "winnerUid": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "dateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "mode", "roomCode", "participantUids", "hostUid", "hostName", "hostKills", "hostDeaths",
+        "hostShots", "hostHits", "hostGun", "guestUid", "guestName", "guestKills", "guestDeaths",
+        "guestShots", "guestHits", "guestGun", "winnerUid", "durationSec", "dateKey", "createdAt"
+      ]
+    },
+    "AdminLog": {
+      "title": "AdminLog",
+      "description": "Immutable append-only audit trail of admin actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["adminUid", "adminEmail", "action", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user account document containing role, ban state, inventory, and career stats."
+    },
+    "/guns/{gunId}": {
+      "schema": { "$ref": "#/entities/GunConfig" },
+      "description": "Global weapon configuration edited exclusively by admins."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Active 2-player multiplayer rooms keyed by 6-digit numeric code."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Immutable completed match history records."
+    },
+    "/adminLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminLog" },
+      "description": "Append-only administrative action logs."
+    }
+  }
+}
