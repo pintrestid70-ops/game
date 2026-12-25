@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,8 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
@@ -195,30 +198,49 @@ fun AdminPanelScreen(
 
         when (selectedTab) {
             // TAB 0: DASHBOARD, WHO IS PLAYING NOW, LIVE ROOMS & GUN USAGE REPORT
-            0 -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatChipCard("USERS", "${users.size}", OpticalCyan, Modifier.weight(1f))
-                        StatChipCard("ONLINE", "$onlineCount", SafeEmerald, Modifier.weight(1f))
+            0 -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isWide = maxWidth >= 640.dp
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (isWide) {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatChipCard("USERS", "${users.size}", OpticalCyan, Modifier.weight(1f))
+                                StatChipCard("ONLINE", "$onlineCount", SafeEmerald, Modifier.weight(1f))
+                                StatChipCard("LIVE ROOMS", "${rooms.size}", OpticalCyan, Modifier.weight(1f))
+                            }
+                        }
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatChipCard("BANNED", "$bannedCount", TacticalCrimson, Modifier.weight(1f))
+                                StatChipCard("MATCHES TODAY", "$matchesToday", AmberWarning, Modifier.weight(1f))
+                                StatChipCard("IN MATCH NOW", "${inMatchUids.size}", SafeEmerald, Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatChipCard("USERS", "${users.size}", OpticalCyan, Modifier.weight(1f))
+                                StatChipCard("ONLINE", "$onlineCount", SafeEmerald, Modifier.weight(1f))
+                            }
+                        }
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatChipCard("LIVE ROOMS", "${rooms.size}", OpticalCyan, Modifier.weight(1f))
+                                StatChipCard("BANNED", "$bannedCount", TacticalCrimson, Modifier.weight(1f))
+                            }
+                        }
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatChipCard("MATCHES TODAY", "$matchesToday", AmberWarning, Modifier.weight(1f))
+                                StatChipCard("IN MATCH NOW", "${inMatchUids.size}", SafeEmerald, Modifier.weight(1f))
+                            }
+                        }
                     }
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatChipCard("LIVE ROOMS", "${rooms.size}", OpticalCyan, Modifier.weight(1f))
-                        StatChipCard("BANNED", "$bannedCount", TacticalCrimson, Modifier.weight(1f))
-                    }
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatChipCard("MATCHES TODAY", "$matchesToday", AmberWarning, Modifier.weight(1f))
-                        StatChipCard("IN MATCH NOW", "${inMatchUids.size}", SafeEmerald, Modifier.weight(1f))
-                    }
-                }
                 // Live Rooms Monitor
                 item {
                     Card(
@@ -374,6 +396,7 @@ fun AdminPanelScreen(
                         }
                     }
                 }
+            }
             }
 
             // TAB 1: USERS SEARCH, BAN/UNBAN, GUN GRANT/REMOVE, HISTORY
@@ -608,7 +631,10 @@ private fun BanUserDialog(
         containerColor = SlateElevated,
         title = { Text("Ban ${user.name}", style = MaterialTheme.typography.headlineMedium, color = TacticalCrimson) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = reason,
                     onValueChange = { if (it.length <= 200) reason = it },
@@ -653,7 +679,10 @@ private fun EditGunDialog(
         containerColor = SlateElevated,
         title = { Text("Edit ${gun.name}", style = MaterialTheme.typography.headlineMedium, color = AmberWarning) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(value = dmg, onValueChange = { dmg = it.filter(Char::isDigit) }, label = { Text("Damage (1–200)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 OutlinedTextField(value = rof, onValueChange = { rof = it.filter(Char::isDigit) }, label = { Text("Fire rate ms (50–3000)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 OutlinedTextField(value = mag, onValueChange = { mag = it.filter(Char::isDigit) }, label = { Text("Magazine size (1–120)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)

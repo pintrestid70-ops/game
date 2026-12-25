@@ -48,7 +48,11 @@ data class UserProfile(
     val shots: Long = 0L,
     val hits: Long = 0L,
     val coins: Long = 300L,
+    val avatar: Map<String, String> = emptyMap(),
 ) {
+    val avatarConfig: AvatarConfig
+        get() = AvatarConfig.fromMap(avatar)
+
     val isCurrentlyBanned: Boolean
         get() {
             if (!banned) return false
@@ -114,9 +118,16 @@ data class GameRoom(
     val startedAtMillis: Long = 0L,
     val winnerUid: String = "",
     val lastHitNote: String = "",
+    val hostAvatar: Map<String, String> = emptyMap(),
+    val guestAvatar: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    val hostAvatarConfig: AvatarConfig
+        get() = AvatarConfig.fromMap(hostAvatar)
+    val guestAvatarConfig: AvatarConfig
+        get() = AvatarConfig.fromMap(guestAvatar)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -163,6 +174,7 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     val skeletonOverlay: Boolean = true,
     val safetyAccepted: Boolean = false,
+    val aimSensitivity: Float = 1.0f,
 )
 
 data class MatchResultSummary(
@@ -178,7 +190,39 @@ data class MatchResultSummary(
     val durationSec: Int,
     val opponentName: String = "",
     val opponentKills: Int = 0,
+    val myAvatar: AvatarConfig = AvatarConfig(),
+    val myPhotoUrl: String = "",
+    val opponentAvatar: AvatarConfig = AvatarConfig(),
+    val score: Int = 0,
+    val waveReached: Int = 0,
 )
+
+@Keep
+@IgnoreExtraProperties
+data class MatchQueueEntry(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val name: String = "",
+    val gun: String = "pistol",
+    val avatar: Map<String, String> = emptyMap(),
+    val status: String = "searching",
+    val roomCode: String = "",
+    val matchedByUid: String = "",
+    val heartbeatMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val avatarConfig: AvatarConfig
+        get() = AvatarConfig.fromMap(avatar)
+}
+
+sealed interface MatchmakingState {
+    data object Idle : MatchmakingState
+    data class Searching(val secondsRemaining: Int, val staleCleaned: Int = 0) : MatchmakingState
+    data class MatchFound(val roomCode: String) : MatchmakingState
+    data object TimeoutOfferBot : MatchmakingState
+    data class Error(val message: String) : MatchmakingState
+}
 
 object WeaponCatalog {
     val orderedIds = listOf("pistol", "smg", "rifle", "shotgun", "sniper")

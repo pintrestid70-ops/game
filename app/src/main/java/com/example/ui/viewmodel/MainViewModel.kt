@@ -6,11 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.SightlineRepository
 import com.example.data.model.AdminLog
 import com.example.data.model.AppSettings
+import com.example.data.model.AvatarConfig
 import com.example.data.model.BanDuration
 import com.example.data.model.GameRoom
 import com.example.data.model.GunConfig
 import com.example.data.model.MatchRecord
 import com.example.data.model.MatchResultSummary
+import com.example.data.model.MatchmakingState
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponCatalog
@@ -19,6 +21,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +55,17 @@ class MainViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _streamError = MutableStateFlow<String?>(null)
+    val streamError: StateFlow<String?> = _streamError.asStateFlow()
+
+    private val _matchmakingState = MutableStateFlow<MatchmakingState>(MatchmakingState.Idle)
+    val matchmakingState: StateFlow<MatchmakingState> = _matchmakingState.asStateFlow()
+
+    private var matchmakingJob: Job? = null
+    private var matchmakingObserveJob: Job? = null
+
+    private val _retryTrigger = MutableStateFlow(0)
+
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(
             scope = viewModelScope,
@@ -59,20 +73,30 @@ class MainViewModel(
             initialValue = AppSettings(),
         )
 
-    val userState: StateFlow<UiState<UserProfile?>> = repository.observeUserProfile(currentUserId)
-        .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
-        .catch { error -> handleStreamError(error, "profile") { emit(UiState.Error(it)) } }
+    val userState: StateFlow<UiState<UserProfile?>> = _retryTrigger
+        .flatMapLatest {
+            repository.observeUserProfile(currentUserId)
+                .map<UserProfile?, UiState<UserProfile?>> {
+                    _streamError.value = null
+                    UiState.Success(it)
+                }
+                .catch { error -> handleStreamError(error, "profile") { emit(UiState.Error(it)) } }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = UiState.Loading,
         )
 
-    val gunsState: StateFlow<Map<String, GunConfig>> = repository.observeGuns(currentUserId)
-        .catch { error ->
-            if (isPureCancellation(error)) throw error
-            Log.w(TAG, "Falling back to default gun configs", error)
-            emit(WeaponCatalog.defaults)
+    val gunsState: StateFlow<Map<String, GunConfig>> = _retryTrigger
+        .flatMapLatest {
+            repository.observeGuns(currentUserId)
+                .catch { error ->
+                    if (isPureCancellation(error)) throw error
+                    Log.w(TAG, "Falling back to default gun configs", error)
+                    _streamError.value = "Using cached weapon defaults: ${error.localizedMessage ?: "connection error"}"
+                    emit(WeaponCatalog.defaults)
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -80,11 +104,15 @@ class MainViewModel(
             initialValue = WeaponCatalog.defaults,
         )
 
-    val userMatches: StateFlow<List<MatchRecord>> = repository.observeUserMatches(currentUserId)
-        .catch { error ->
-            if (isPureCancellation(error)) throw error
-            Log.w(TAG, "Could not observe match history", error)
-            emit(emptyList())
+    val userMatches: StateFlow<List<MatchRecord>> = _retryTrigger
+        .flatMapLatest {
+            repository.observeUserMatches(currentUserId)
+                .catch { error ->
+                    if (isPureCancellation(error)) throw error
+                    Log.w(TAG, "Could not observe match history", error)
+                    _streamError.value = error.localizedMessage ?: "Could not sync match history."
+                    emit(emptyList())
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -92,11 +120,15 @@ class MainViewModel(
             initialValue = emptyList(),
         )
 
-    val rejoinableRooms: StateFlow<List<GameRoom>> = repository.observeUserActiveRooms(currentUserId)
-        .catch { error ->
-            if (isPureCancellation(error)) throw error
-            Log.w(TAG, "Could not observe active rooms", error)
-            emit(emptyList())
+    val rejoinableRooms: StateFlow<List<GameRoom>> = _retryTrigger
+        .flatMapLatest {
+            repository.observeUserActiveRooms(currentUserId)
+                .catch { error ->
+                    if (isPureCancellation(error)) throw error
+                    Log.w(TAG, "Could not observe active rooms", error)
+                    _streamError.value = error.localizedMessage ?: "Could not sync active rooms."
+                    emit(emptyList())
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -107,12 +139,15 @@ class MainViewModel(
     val currentRoom: StateFlow<GameRoom?> = _activeRoomCode
         .flatMapLatest { code ->
             if (code.isNullOrBlank()) flowOf(null)
-            else repository.observeRoom(code, currentUserId)
-                .catch { error ->
-                    if (isPureCancellation(error)) throw error
-                    Log.w(TAG, "Error observing room $code", error)
-                    emit(null)
-                }
+            else _retryTrigger.flatMapLatest {
+                repository.observeRoom(code, currentUserId)
+                    .catch { error ->
+                        if (isPureCancellation(error)) throw error
+                        Log.w(TAG, "Error observing room $code", error)
+                        _streamError.value = "Room sync lost: ${error.localizedMessage ?: "retrying needed"}"
+                        emit(null)
+                    }
+            }
         }
         .stateIn(
             scope = viewModelScope,
@@ -136,44 +171,60 @@ class MainViewModel(
     val adminUsers: StateFlow<List<UserProfile>> = isAdminFlow
         .flatMapLatest { isAdmin ->
             if (!isAdmin) flowOf(emptyList())
-            else repository.observeAllUsersAdmin(currentUserId)
-                .catch { error ->
-                    if (isPureCancellation(error)) throw error
-                    emit(emptyList())
-                }
+            else _retryTrigger.flatMapLatest {
+                repository.observeAllUsersAdmin(currentUserId)
+                    .catch { error ->
+                        if (isPureCancellation(error)) throw error
+                        Log.w(TAG, "Admin users stream failed", error)
+                        _streamError.value = error.localizedMessage ?: "Failed to load players."
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val adminMatches: StateFlow<List<MatchRecord>> = isAdminFlow
         .flatMapLatest { isAdmin ->
             if (!isAdmin) flowOf(emptyList())
-            else repository.observeAllMatchesAdmin(currentUserId)
-                .catch { error ->
-                    if (isPureCancellation(error)) throw error
-                    emit(emptyList())
-                }
+            else _retryTrigger.flatMapLatest {
+                repository.observeAllMatchesAdmin(currentUserId)
+                    .catch { error ->
+                        if (isPureCancellation(error)) throw error
+                        Log.w(TAG, "Admin matches stream failed", error)
+                        _streamError.value = error.localizedMessage ?: "Failed to load matches."
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val adminRooms: StateFlow<List<GameRoom>> = isAdminFlow
         .flatMapLatest { isAdmin ->
             if (!isAdmin) flowOf(emptyList())
-            else repository.observeAllRoomsAdmin(currentUserId)
-                .catch { error ->
-                    if (isPureCancellation(error)) throw error
-                    emit(emptyList())
-                }
+            else _retryTrigger.flatMapLatest {
+                repository.observeAllRoomsAdmin(currentUserId)
+                    .catch { error ->
+                        if (isPureCancellation(error)) throw error
+                        Log.w(TAG, "Admin rooms stream failed", error)
+                        _streamError.value = error.localizedMessage ?: "Failed to load live rooms."
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val adminLogs: StateFlow<List<AdminLog>> = isAdminFlow
         .flatMapLatest { isAdmin ->
             if (!isAdmin) flowOf(emptyList())
-            else repository.observeAdminLogs(currentUserId)
-                .catch { error ->
-                    if (isPureCancellation(error)) throw error
-                    emit(emptyList())
-                }
+            else _retryTrigger.flatMapLatest {
+                repository.observeAdminLogs(currentUserId)
+                    .catch { error ->
+                        if (isPureCancellation(error)) throw error
+                        Log.w(TAG, "Admin logs stream failed", error)
+                        _streamError.value = error.localizedMessage ?: "Failed to load admin logs."
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
@@ -194,13 +245,29 @@ class MainViewModel(
         _toastMessage.value = null
     }
 
+    fun clearStreamError() {
+        _streamError.value = null
+    }
+
+    fun retryStreams() {
+        _streamError.value = null
+        _retryTrigger.value++
+        viewModelScope.launch {
+            repository.ensureUserProfile(firebaseUser).onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Failed to sync account profile."
+            }
+        }
+    }
+
     fun showMessage(message: String) {
         _toastMessage.value = message
     }
 
     fun refreshHeartbeat() {
         viewModelScope.launch {
-            repository.updateHeartbeat(currentUserId)
+            repository.updateHeartbeat(currentUserId).onFailure { err ->
+                Log.w(TAG, "Heartbeat refresh failed", err)
+            }
         }
     }
 
@@ -226,6 +293,10 @@ class MainViewModel(
         viewModelScope.launch { settingsRepository.setSafetyAccepted(true) }
     }
 
+    fun setAimSensitivity(value: Float) {
+        viewModelScope.launch { settingsRepository.setAimSensitivity(value) }
+    }
+
     // ---------- Profile & Armory ----------
 
     fun updateCallsign(newName: String) {
@@ -234,6 +305,19 @@ class MainViewModel(
             repository.updateDisplayName(currentUserId, newName)
                 .onSuccess { _toastMessage.value = "Callsign updated" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not update callsign" }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAvatar(avatar: AvatarConfig, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateAvatar(currentUserId, avatar)
+                .onSuccess {
+                    _toastMessage.value = "Avatar updated"
+                    onSaved()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not save avatar" }
             _isBusy.value = false
         }
     }
@@ -308,6 +392,90 @@ class MainViewModel(
         _activeRoomCode.value = code
     }
 
+    fun startRandomMatchmaking() {
+        val profile = (userState.value as? UiState.Success)?.data ?: return
+        if (profile.isCurrentlyBanned) {
+            _toastMessage.value = "Suspended accounts cannot enter matchmaking."
+            return
+        }
+        matchmakingJob?.cancel()
+        matchmakingObserveJob?.cancel()
+        _matchmakingState.value = MatchmakingState.Searching(secondsRemaining = MATCHMAKING_TIMEOUT_SEC)
+
+        matchmakingJob = viewModelScope.launch {
+            repository.enqueueMatchmaking(profile).onFailure { err ->
+                _matchmakingState.value = MatchmakingState.Error(
+                    err.localizedMessage ?: "Could not join matchmaking queue.",
+                )
+                return@launch
+            }
+
+            // Listen for another player matching us atomically
+            matchmakingObserveJob = viewModelScope.launch {
+                repository.observeQueueEntry(currentUserId)
+                    .catch { err ->
+                        if (isPureCancellation(err)) throw err
+                        Log.w(TAG, "Queue listener failed", err)
+                    }
+                    .collect { entry ->
+                        if (entry != null && entry.status == "matched" && entry.roomCode.length == 6) {
+                            _activeRoomCode.value = entry.roomCode
+                            _matchmakingState.value = MatchmakingState.MatchFound(entry.roomCode)
+                            repository.cancelMatchmaking(currentUserId)
+                            matchmakingJob?.cancel()
+                        }
+                    }
+            }
+
+            var staleTotal = 0
+            for (elapsed in 0 until MATCHMAKING_TIMEOUT_SEC) {
+                val remaining = MATCHMAKING_TIMEOUT_SEC - elapsed
+                _matchmakingState.value = MatchmakingState.Searching(remaining, staleTotal)
+
+                // Every 3s scan queue & run atomic claim transaction; refresh heartbeat every 4s
+                if (elapsed % 3 == 0) {
+                    val result = repository.attemptAtomicMatchmaking(profile)
+                    result.onSuccess { (roomCode, cleaned) ->
+                        staleTotal += cleaned
+                        if (roomCode != null) {
+                            _activeRoomCode.value = roomCode
+                            _matchmakingState.value = MatchmakingState.MatchFound(roomCode)
+                            matchmakingObserveJob?.cancel()
+                            repository.cancelMatchmaking(currentUserId)
+                            return@launch
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Matchmaking scan attempt failed", err)
+                    }
+                }
+                if (elapsed > 0 && elapsed % 4 == 0) {
+                    repository.refreshQueueHeartbeat(currentUserId).onFailure { err ->
+                        Log.w(TAG, "Queue heartbeat refresh failed", err)
+                    }
+                }
+                delay(1000L)
+            }
+
+            // 20 seconds elapsed — remove our queue entry and offer clearly labelled Bot Match
+            matchmakingObserveJob?.cancel()
+            repository.cancelMatchmaking(currentUserId)
+            _matchmakingState.value = MatchmakingState.TimeoutOfferBot
+        }
+    }
+
+    fun cancelRandomMatchmaking() {
+        matchmakingJob?.cancel()
+        matchmakingObserveJob?.cancel()
+        _matchmakingState.value = MatchmakingState.Idle
+        viewModelScope.launch {
+            repository.cancelMatchmaking(currentUserId)
+        }
+    }
+
+    fun resetMatchmakingState() {
+        _matchmakingState.value = MatchmakingState.Idle
+    }
+
     fun toggleReady(room: GameRoom, gunId: String) {
         val isHost = room.hostUid == currentUserId
         val nextReady = if (isHost) !room.hostReady else !room.guestReady
@@ -327,7 +495,9 @@ class MainViewModel(
 
     fun setConnectionStatus(room: GameRoom, connected: Boolean) {
         viewModelScope.launch {
-            repository.setPlayerConnected(room, currentUserId, connected)
+            repository.setPlayerConnected(room, currentUserId, connected).onFailure { err ->
+                Log.w(TAG, "Failed to update connection status", err)
+            }
         }
     }
 
@@ -345,6 +515,7 @@ class MainViewModel(
         gunId: String,
         shotsDelta: Int,
         hitsDelta: Int,
+        onError: ((String) -> Unit)? = null,
     ) {
         viewModelScope.launch {
             repository.reportShotAndHit(
@@ -355,7 +526,11 @@ class MainViewModel(
                 attackerGun = gunId,
                 shotsDelta = shotsDelta,
                 hitsDelta = hitsDelta,
-            )
+            ).onFailure { err ->
+                val msg = err.localizedMessage ?: "Shot sync failed. Check internet connection."
+                Log.w(TAG, "reportMultiplayerShot failed", err)
+                onError?.invoke(msg)
+            }
         }
     }
 
@@ -382,6 +557,8 @@ class MainViewModel(
             coinsEarned = coinsEarned,
             gunName = gunName,
             durationSec = durationSec,
+            myAvatar = profile?.avatarConfig ?: AvatarConfig(),
+            myPhotoUrl = profile?.photo ?: "",
         )
         viewModelScope.launch {
             repository.recordMatchStats(
@@ -391,7 +568,9 @@ class MainViewModel(
                 shotsDelta = shots.toLong(),
                 hitsDelta = hits.toLong(),
                 coinsDelta = coinsEarned.toLong(),
-            )
+            ).onFailure { err ->
+                _toastMessage.value = "Stats will sync when online: ${err.localizedMessage ?: "offline"}"
+            }
             repository.saveMatchRecord(
                 MatchRecord(
                     mode = "practice",
@@ -410,14 +589,171 @@ class MainViewModel(
                     winnerUid = if (kills > 0) currentUserId else "",
                     durationSec = durationSec.toLong(),
                 ),
-            )
+            ).onFailure { err ->
+                _toastMessage.value = "Match record save failed: ${err.localizedMessage ?: "offline"}"
+            }
+            onFinished()
+        }
+    }
+
+    fun completeBotMatch(
+        kills: Int,
+        deaths: Int,
+        botKills: Int,
+        shots: Int,
+        hits: Int,
+        gunId: String,
+        durationSec: Int,
+        onFinished: () -> Unit,
+    ) {
+        val profile = (userState.value as? UiState.Success)?.data
+        val gunName = gunsState.value[gunId]?.name ?: WeaponCatalog.shortLabel(gunId)
+        val isVictory = kills > botKills
+        val isDraw = kills == botKills
+        val coinsEarned = (if (isVictory) 55 else if (isDraw) 35 else 20) + (kills * 10).coerceAtMost(80)
+        _lastMatchResult.value = MatchResultSummary(
+            mode = "bot",
+            isVictory = isVictory,
+            title = when {
+                isVictory -> "BOT DEFEATED"
+                isDraw -> "BOT DRAW"
+                else -> "BOT WON"
+            },
+            kills = kills,
+            deaths = deaths,
+            shots = shots,
+            hits = hits,
+            coinsEarned = coinsEarned,
+            gunName = gunName,
+            durationSec = durationSec,
+            opponentName = "RECON-9 [BOT]",
+            opponentKills = botKills,
+            myAvatar = profile?.avatarConfig ?: AvatarConfig(),
+            myPhotoUrl = profile?.photo ?: "",
+            opponentAvatar = AvatarConfig(
+                configured = true,
+                faceShape = "square",
+                skinTone = "deep",
+                hairStyle = "none",
+                eyeStyle = "sharp",
+                eyeColor = "amber",
+                glasses = "visor",
+                outfit = "phantom",
+                outfitColor = "crimson",
+            ),
+        )
+        viewModelScope.launch {
+            repository.recordMatchStats(
+                userId = currentUserId,
+                killsDelta = kills.toLong(),
+                deathsDelta = deaths.toLong(),
+                shotsDelta = shots.toLong(),
+                hitsDelta = hits.toLong(),
+                coinsDelta = coinsEarned.toLong(),
+            ).onFailure { err ->
+                _toastMessage.value = "Stats will sync when online: ${err.localizedMessage ?: "offline"}"
+            }
+            repository.saveMatchRecord(
+                MatchRecord(
+                    mode = "bot",
+                    roomCode = "BOT",
+                    participantUids = listOf(currentUserId),
+                    hostUid = currentUserId,
+                    hostName = profile?.name ?: "Agent",
+                    hostKills = kills.toLong(),
+                    hostDeaths = deaths.toLong(),
+                    hostShots = shots.toLong(),
+                    hostHits = hits.toLong(),
+                    hostGun = gunId,
+                    guestUid = "bot",
+                    guestName = "RECON-9 [BOT]",
+                    guestKills = botKills.toLong(),
+                    guestDeaths = kills.toLong(),
+                    guestGun = "rifle",
+                    winnerUid = when {
+                        isVictory -> currentUserId
+                        isDraw -> "draw"
+                        else -> "bot"
+                    },
+                    durationSec = durationSec.toLong(),
+                ),
+            ).onFailure { err ->
+                _toastMessage.value = "Bot match record save failed: ${err.localizedMessage ?: "offline"}"
+            }
+            onFinished()
+        }
+    }
+
+    fun completeAirTargetsMatch(
+        score: Int,
+        wave: Int,
+        destroyed: Int,
+        shots: Int,
+        hits: Int,
+        gunId: String,
+        durationSec: Int,
+        onFinished: () -> Unit,
+    ) {
+        val profile = (userState.value as? UiState.Success)?.data
+        val gunName = gunsState.value[gunId]?.name ?: WeaponCatalog.shortLabel(gunId)
+        val coinsEarned = (score / 18 + wave * 12).coerceIn(15, 180)
+        _lastMatchResult.value = MatchResultSummary(
+            mode = "air",
+            isVictory = wave >= 2 || destroyed >= 4,
+            title = if (wave >= 3) "SKY ACE" else "AIR SORTIE DONE",
+            kills = destroyed,
+            deaths = 0,
+            shots = shots,
+            hits = hits,
+            coinsEarned = coinsEarned,
+            gunName = gunName,
+            durationSec = durationSec,
+            myAvatar = profile?.avatarConfig ?: AvatarConfig(),
+            myPhotoUrl = profile?.photo ?: "",
+            score = score,
+            waveReached = wave,
+        )
+        viewModelScope.launch {
+            repository.recordMatchStats(
+                userId = currentUserId,
+                killsDelta = destroyed.toLong(),
+                deathsDelta = 0L,
+                shotsDelta = shots.toLong(),
+                hitsDelta = hits.toLong(),
+                coinsDelta = coinsEarned.toLong(),
+            ).onFailure { err ->
+                _toastMessage.value = "Stats will sync when online: ${err.localizedMessage ?: "offline"}"
+            }
+            repository.saveMatchRecord(
+                MatchRecord(
+                    mode = "air",
+                    roomCode = "W$wave",
+                    participantUids = listOf(currentUserId),
+                    hostUid = currentUserId,
+                    hostName = profile?.name ?: "Agent",
+                    hostKills = destroyed.toLong(),
+                    hostDeaths = 0L,
+                    hostShots = shots.toLong(),
+                    hostHits = hits.toLong(),
+                    hostGun = gunId,
+                    guestUid = "air_wave",
+                    guestName = "Sky Wave $wave ($score pts)",
+                    guestGun = "pistol",
+                    winnerUid = if (destroyed > 0) currentUserId else "",
+                    durationSec = durationSec.toLong(),
+                ),
+            ).onFailure { err ->
+                _toastMessage.value = "Air match record save failed: ${err.localizedMessage ?: "offline"}"
+            }
             onFinished()
         }
     }
 
     fun completeMultiplayerMatch(room: GameRoom, onFinished: () -> Unit) {
         viewModelScope.launch {
-            val finalized = repository.finishRoom(room).getOrDefault(room)
+            val finalized = repository.finishRoom(room).onFailure { err ->
+                _toastMessage.value = "Room finalization error: ${err.localizedMessage ?: "offline"}"
+            }.getOrDefault(room)
             val isHost = finalized.hostUid == currentUserId
             val myKills = if (isHost) finalized.hostKills.toInt() else finalized.guestKills.toInt()
             val myDeaths = if (isHost) finalized.hostDeaths.toInt() else finalized.guestDeaths.toInt()
@@ -447,6 +783,9 @@ class MainViewModel(
                 durationSec = finalized.durationSec.toInt(),
                 opponentName = oppName,
                 opponentKills = oppKills,
+                myAvatar = if (isHost) finalized.hostAvatarConfig else finalized.guestAvatarConfig,
+                myPhotoUrl = (userState.value as? UiState.Success)?.data?.photo ?: "",
+                opponentAvatar = if (isHost) finalized.guestAvatarConfig else finalized.hostAvatarConfig,
             )
 
             repository.recordMatchStats(
@@ -556,9 +895,16 @@ class MainViewModel(
         onEmitError(root.message ?: "Unable to load $label.")
     }
 
+    override fun onCleared() {
+        matchmakingJob?.cancel()
+        matchmakingObserveJob?.cancel()
+        super.onCleared()
+    }
+
     private companion object {
         const val TAG = "MainViewModel"
         const val STOP_TIMEOUT_MS = 5000L
+        const val MATCHMAKING_TIMEOUT_SEC = 20
         const val ADMIN_EMAIL = "musaalibbbb1@gmail.com"
     }
 }

@@ -99,7 +99,7 @@
       "description": "Completed match history record saved in matches/{id}.",
       "type": "object",
       "properties": {
-        "mode": { "type": "string", "enum": ["practice", "multiplayer"] },
+        "mode": { "type": "string", "enum": ["practice", "multiplayer", "bot", "air"] },
         "roomCode": { "type": "string" },
         "participantUids": { "type": "array" },
         "hostUid": { "type": "string" },
@@ -140,6 +140,23 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
       },
       "required": ["adminUid", "adminEmail", "action", "targetId", "details", "createdAt"]
+    },
+    "MatchQueueEntry": {
+      "title": "MatchQueueEntry",
+      "description": "Ephemeral matchmaking queue entry keyed by player UID with heartbeat expiry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "gun": { "type": "string", "enum": ["pistol", "rifle", "smg", "shotgun", "sniper"] },
+        "status": { "type": "string", "enum": ["searching", "matched"] },
+        "roomCode": { "type": "string" },
+        "matchedByUid": { "type": "string" },
+        "heartbeatMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "gun", "status", "roomCode", "matchedByUid", "heartbeatMillis", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -154,6 +171,10 @@
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/GameRoom" },
       "description": "Active 2-player multiplayer rooms keyed by 6-digit numeric code."
+    },
+    "/matchQueue/{queueUid}": {
+      "schema": { "$ref": "#/entities/MatchQueueEntry" },
+      "description": "Transactional random matchmaking queue with heartbeat cleanup."
     },
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/MatchRecord" },

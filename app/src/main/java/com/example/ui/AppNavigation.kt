@@ -4,22 +4,30 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,7 +40,9 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,12 +51,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -59,8 +73,11 @@ import com.example.data.firebase.SightlineRepository
 import com.example.data.firebase.signOutUser
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.data.network.NetworkMonitor
 import com.example.data.preferences.SettingsRepository
 import com.example.ui.screens.AdminPanelScreen
+import com.example.ui.screens.AirTargetsScreen
+import com.example.ui.screens.AvatarCreatorScreen
 import com.example.ui.screens.BannedScreen
 import com.example.ui.screens.GameHudScreen
 import com.example.ui.screens.GunStoreScreen
@@ -72,10 +89,14 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SafetyScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.OpticalCyan
 import com.example.ui.theme.SlateCard
+import com.example.ui.theme.TacticalCrimson
 import com.example.ui.theme.TextMuted
+import com.example.ui.viewmodel.AirTargetsViewModel
+import com.example.ui.viewmodel.GameMatchViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -98,18 +119,22 @@ private enum class MainTab(
 private enum class OverlayRoute {
     NONE,
     SAFETY_PRACTICE,
+    SAFETY_AIR,
     SAFETY_MULTIPLAYER,
     SAFETY_REVIEW,
     LOBBY,
     GAME_PRACTICE,
+    GAME_AIR,
+    GAME_BOT,
     GAME_MULTIPLAYER,
     RESULT,
     ADMIN,
+    AVATAR,
 }
 
 @Composable
 fun AppNavigation() {
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -157,6 +182,16 @@ private fun AuthenticatedApp(user: FirebaseUser) {
         },
     )
 
+    val networkMonitor = remember(context) { NetworkMonitor(context) }
+    DisposableEffect(networkMonitor) {
+        networkMonitor.start()
+        onDispose { networkMonitor.stop() }
+    }
+    val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
+
+    val matchViewModel: GameMatchViewModel = viewModel(key = "match_${user.uid}")
+    val airViewModel: AirTargetsViewModel = viewModel(key = "air_${user.uid}")
+
     val userState by viewModel.userState.collectAsStateWithLifecycle()
     val guns by viewModel.gunsState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -166,6 +201,8 @@ private fun AuthenticatedApp(user: FirebaseUser) {
     val lastResult by viewModel.lastMatchResult.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val streamError by viewModel.streamError.collectAsStateWithLifecycle()
+    val matchmakingState by viewModel.matchmakingState.collectAsStateWithLifecycle()
 
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val adminUsers by viewModel.adminUsers.collectAsStateWithLifecycle()
@@ -180,10 +217,21 @@ private fun AuthenticatedApp(user: FirebaseUser) {
         viewModel.clearToast()
     }
 
-    var activeTab by remember { mutableStateOf(MainTab.HOME) }
-    var overlay by remember { mutableStateOf(OverlayRoute.NONE) }
+    var activeTabName by rememberSaveable { mutableStateOf(MainTab.HOME.name) }
+    var overlayName by rememberSaveable { mutableStateOf(OverlayRoute.NONE.name) }
+    val activeTab = MainTab.entries.firstOrNull { it.name == activeTabName } ?: MainTab.HOME
+    val overlay = OverlayRoute.entries.firstOrNull { it.name == overlayName } ?: OverlayRoute.NONE
+    val setActiveTab: (MainTab) -> Unit = { activeTabName = it.name }
+    val setOverlay: (OverlayRoute) -> Unit = { overlayName = it.name }
+
+    val retryConnection: () -> Unit = {
+        networkMonitor.refreshNow()
+        viewModel.retryStreams()
+    }
 
     val performSignOut: () -> Unit = {
+        matchViewModel.endSession()
+        airViewModel.endSession()
         signOutUser(credentialManager, scope)
     }
 
@@ -203,14 +251,32 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(ObsidianVoid)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.Warning, contentDescription = "Error", tint = TacticalCrimson)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (!isOnline) stringResource(R.string.offline_banner) else state.message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = retryConnection,
+                        colors = ButtonDefaults.buttonColors(containerColor = OpticalCyan, contentColor = ObsidianVoid),
+                        modifier = Modifier.testTag("profile_error_retry_button"),
+                    ) {
+                        Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = performSignOut) {
+                        Text(stringResource(R.string.sign_out), color = TacticalCrimson)
+                    }
+                }
             }
         }
         is UiState.Success -> {
@@ -230,35 +296,48 @@ private fun AuthenticatedApp(user: FirebaseUser) {
             // Full-screen overlay destinations
             when (overlay) {
                 OverlayRoute.SAFETY_PRACTICE -> {
-                    BackHandler { overlay = OverlayRoute.NONE }
+                    BackHandler { setOverlay(OverlayRoute.NONE) }
                     SafetyScreen(
                         onConfirm = {
                             viewModel.acceptSafetyGuidelines()
-                            overlay = OverlayRoute.GAME_PRACTICE
+                            matchViewModel.endSession()
+                            setOverlay(OverlayRoute.GAME_PRACTICE)
                         },
-                        onBack = { overlay = OverlayRoute.NONE },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
+                    )
+                    return
+                }
+                OverlayRoute.SAFETY_AIR -> {
+                    BackHandler { setOverlay(OverlayRoute.NONE) }
+                    SafetyScreen(
+                        onConfirm = {
+                            viewModel.acceptSafetyGuidelines()
+                            airViewModel.endSession()
+                            setOverlay(OverlayRoute.GAME_AIR)
+                        },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
                     )
                     return
                 }
                 OverlayRoute.SAFETY_MULTIPLAYER -> {
-                    BackHandler { overlay = OverlayRoute.NONE }
+                    BackHandler { setOverlay(OverlayRoute.NONE) }
                     SafetyScreen(
                         onConfirm = {
                             viewModel.acceptSafetyGuidelines()
-                            overlay = OverlayRoute.LOBBY
+                            setOverlay(OverlayRoute.LOBBY)
                         },
-                        onBack = { overlay = OverlayRoute.NONE },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
                     )
                     return
                 }
                 OverlayRoute.SAFETY_REVIEW -> {
-                    BackHandler { overlay = OverlayRoute.NONE }
+                    BackHandler { setOverlay(OverlayRoute.NONE) }
                     SafetyScreen(
                         onConfirm = {
                             viewModel.acceptSafetyGuidelines()
-                            overlay = OverlayRoute.NONE
+                            setOverlay(OverlayRoute.NONE)
                         },
-                        onBack = { overlay = OverlayRoute.NONE },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
                     )
                     return
                 }
@@ -267,13 +346,88 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                         profile = profile,
                         currentRoom = currentRoom,
                         isBusy = isBusy,
-                        onCreateRoom = { viewModel.createRoom { } },
-                        onJoinRoom = { code -> viewModel.joinRoom(code) { } },
+                        isOnline = isOnline,
+                        matchmakingState = matchmakingState,
+                        onRetryNetwork = retryConnection,
+                        onStartRandomMatch = viewModel::startRandomMatchmaking,
+                        onCancelRandomMatch = viewModel::cancelRandomMatchmaking,
+                        onPlayVsBot = {
+                            viewModel.cancelRandomMatchmaking()
+                            matchViewModel.endSession()
+                            setOverlay(OverlayRoute.GAME_BOT)
+                        },
+                        onCreateRoom = {
+                            viewModel.cancelRandomMatchmaking()
+                            viewModel.createRoom { }
+                        },
+                        onJoinRoom = { code ->
+                            viewModel.cancelRandomMatchmaking()
+                            viewModel.joinRoom(code) { }
+                        },
                         onToggleReady = { room -> viewModel.toggleReady(room, profile.selectedGun) },
                         onStartMatch = { room -> viewModel.startMultiplayerMatch(room) },
                         onLeaveRoom = { room -> viewModel.leaveRoom(room) {} },
-                        onEnterLiveMatch = { overlay = OverlayRoute.GAME_MULTIPLAYER },
-                        onBack = { overlay = OverlayRoute.NONE },
+                        onEnterLiveMatch = {
+                            viewModel.resetMatchmakingState()
+                            setOverlay(OverlayRoute.GAME_MULTIPLAYER)
+                        },
+                        onBack = {
+                            viewModel.cancelRandomMatchmaking()
+                            setOverlay(OverlayRoute.NONE)
+                        },
+                    )
+                    return
+                }
+                OverlayRoute.GAME_BOT -> {
+                    GameHudScreen(
+                        isMultiplayer = false,
+                        isBotMatch = true,
+                        room = null,
+                        profile = profile,
+                        guns = guns,
+                        settings = settings,
+                        isOnline = isOnline,
+                        matchViewModel = matchViewModel,
+                        onRetryNetwork = retryConnection,
+                        onSelectGun = viewModel::selectGun,
+                        onToggleSound = viewModel::setSoundEnabled,
+                        onToggleHaptics = viewModel::setHapticsEnabled,
+                        onSetConnected = { _, _ -> },
+                        onReportMultiplayerShot = { _, _, _, _, _, _ -> },
+                        onFinishPractice = { _, _, _, _, _, _ -> },
+                        onFinishBot = { kills, deaths, botKills, shots, hits, gunId, duration ->
+                            matchViewModel.endSession()
+                            viewModel.completeBotMatch(kills, deaths, botKills, shots, hits, gunId, duration) {
+                                setOverlay(OverlayRoute.RESULT)
+                            }
+                        },
+                        onFinishMultiplayer = {},
+                        onExit = {
+                            matchViewModel.endSession()
+                            setOverlay(OverlayRoute.NONE)
+                        },
+                    )
+                    return
+                }
+                OverlayRoute.GAME_AIR -> {
+                    AirTargetsScreen(
+                        profile = profile,
+                        guns = guns,
+                        settings = settings,
+                        airViewModel = airViewModel,
+                        onSelectGun = viewModel::selectGun,
+                        onToggleSound = viewModel::setSoundEnabled,
+                        onToggleHaptics = viewModel::setHapticsEnabled,
+                        onFinish = { score, wave, destroyed, shots, hits, gunId, duration ->
+                            airViewModel.endSession()
+                            viewModel.completeAirTargetsMatch(score, wave, destroyed, shots, hits, gunId, duration) {
+                                setOverlay(OverlayRoute.RESULT)
+                            }
+                        },
+                        onExit = {
+                            airViewModel.endSession()
+                            setOverlay(OverlayRoute.NONE)
+                        },
                     )
                     return
                 }
@@ -284,15 +438,25 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                         profile = profile,
                         guns = guns,
                         settings = settings,
+                        isOnline = isOnline,
+                        matchViewModel = matchViewModel,
+                        onRetryNetwork = retryConnection,
                         onSelectGun = viewModel::selectGun,
-                        onReportMultiplayerShot = { _, _, _, _, _ -> },
+                        onToggleSound = viewModel::setSoundEnabled,
+                        onToggleHaptics = viewModel::setHapticsEnabled,
+                        onSetConnected = { _, _ -> },
+                        onReportMultiplayerShot = { _, _, _, _, _, _ -> },
                         onFinishPractice = { kills, deaths, shots, hits, gunId, duration ->
+                            matchViewModel.endSession()
                             viewModel.completePracticeMatch(kills, deaths, shots, hits, gunId, duration) {
-                                overlay = OverlayRoute.RESULT
+                                setOverlay(OverlayRoute.RESULT)
                             }
                         },
                         onFinishMultiplayer = {},
-                        onExit = { overlay = OverlayRoute.NONE },
+                        onExit = {
+                            matchViewModel.endSession()
+                            setOverlay(OverlayRoute.NONE)
+                        },
                     )
                     return
                 }
@@ -303,21 +467,32 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                         profile = profile,
                         guns = guns,
                         settings = settings,
+                        isOnline = isOnline,
+                        matchViewModel = matchViewModel,
+                        onRetryNetwork = retryConnection,
                         onSelectGun = viewModel::selectGun,
-                        onReportMultiplayerShot = { dmg, note, gunId, shots, hits ->
-                            currentRoom?.code?.let { code ->
-                                viewModel.reportMultiplayerShot(code, dmg, note, gunId, shots, hits)
+                        onToggleSound = viewModel::setSoundEnabled,
+                        onToggleHaptics = viewModel::setHapticsEnabled,
+                        onSetConnected = viewModel::setConnectionStatus,
+                        onReportMultiplayerShot = { dmg, note, gunId, shots, hits, onError ->
+                            val code = currentRoom?.code
+                            if (code != null) {
+                                viewModel.reportMultiplayerShot(code, dmg, note, gunId, shots, hits, onError)
+                            } else {
+                                onError("Room connection lost. Tap Retry to reconnect.")
                             }
                         },
                         onFinishPractice = { _, _, _, _, _, _ -> },
                         onFinishMultiplayer = { room ->
+                            matchViewModel.endSession()
                             viewModel.completeMultiplayerMatch(room) {
-                                overlay = OverlayRoute.RESULT
+                                setOverlay(OverlayRoute.RESULT)
                             }
                         },
                         onExit = {
                             currentRoom?.let { viewModel.setConnectionStatus(it, false) }
-                            overlay = OverlayRoute.NONE
+                            matchViewModel.endSession()
+                            setOverlay(OverlayRoute.NONE)
                         },
                     )
                     return
@@ -325,17 +500,26 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                 OverlayRoute.RESULT -> {
                     val res = lastResult
                     if (res != null) {
-                        BackHandler { overlay = OverlayRoute.NONE }
+                        BackHandler { setOverlay(OverlayRoute.NONE) }
                         MatchResultScreen(
                             result = res,
-                            onDone = { overlay = OverlayRoute.NONE },
+                            onDone = { setOverlay(OverlayRoute.NONE) },
                             onPlayAgain = {
-                                overlay = if (res.mode == "practice") OverlayRoute.GAME_PRACTICE else OverlayRoute.LOBBY
+                                matchViewModel.endSession()
+                                airViewModel.endSession()
+                                setOverlay(
+                                    when (res.mode) {
+                                        "practice" -> OverlayRoute.GAME_PRACTICE
+                                        "air" -> OverlayRoute.GAME_AIR
+                                        "bot" -> OverlayRoute.GAME_BOT
+                                        else -> OverlayRoute.LOBBY
+                                    },
+                                )
                             },
                         )
                         return
                     } else {
-                        overlay = OverlayRoute.NONE
+                        setOverlay(OverlayRoute.NONE)
                     }
                 }
                 OverlayRoute.ADMIN -> {
@@ -350,7 +534,18 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                         onUnbanUser = viewModel::adminUnbanUser,
                         onToggleUserGun = viewModel::adminToggleUserGun,
                         onSaveGunConfig = viewModel::adminSaveGunConfig,
-                        onBack = { overlay = OverlayRoute.NONE },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
+                    )
+                    return
+                }
+                OverlayRoute.AVATAR -> {
+                    AvatarCreatorScreen(
+                        initialAvatar = profile.avatarConfig,
+                        isSaving = isBusy,
+                        onSaveAvatar = { avatar ->
+                            viewModel.saveAvatar(avatar) { setOverlay(OverlayRoute.NONE) }
+                        },
+                        onBack = { setOverlay(OverlayRoute.NONE) },
                     )
                     return
                 }
@@ -375,7 +570,7 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                                     val selected = activeTab == tab
                                     NavigationBarItem(
                                         selected = selected,
-                                        onClick = { activeTab = tab },
+                                        onClick = { setActiveTab(tab) },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -411,7 +606,7 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                                     val selected = activeTab == tab
                                     NavigationRailItem(
                                         selected = selected,
-                                        onClick = { activeTab = tab },
+                                        onClick = { setActiveTab(tab) },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -431,66 +626,114 @@ private fun AuthenticatedApp(user: FirebaseUser) {
                             }
                         }
 
-                        Box(modifier = Modifier.weight(1f)) {
-                            when (activeTab) {
-                                MainTab.HOME -> {
-                                    val cutoff = System.currentTimeMillis() - 5L * 60L * 1000L
-                                    val onlineCnt = adminUsers.count { (it.lastSeen?.toDate()?.time ?: 0L) >= cutoff }
-                                    HomeScreen(
+                        Column(modifier = Modifier.weight(1f)) {
+                            if (!isOnline || streamError != null) {
+                                val bannerMsg = if (!isOnline) stringResource(R.string.offline_banner) else streamError.orEmpty()
+                                val bannerColor = if (!isOnline) AmberWarning else TacticalCrimson
+                                Surface(
+                                    color = bannerColor.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("global_connectivity_banner"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Filled.Warning, contentDescription = null, tint = bannerColor)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = bannerMsg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 2,
+                                        )
+                                        TextButton(
+                                            onClick = retryConnection,
+                                            modifier = Modifier.testTag("global_retry_button"),
+                                        ) {
+                                            Text(stringResource(R.string.retry), color = bannerColor)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Box(modifier = Modifier.weight(1f)) {
+                                when (activeTab) {
+                                    MainTab.HOME -> {
+                                        val cutoff = System.currentTimeMillis() - 5L * 60L * 1000L
+                                        val onlineCnt = adminUsers.count { (it.lastSeen?.toDate()?.time ?: 0L) >= cutoff }
+                                        HomeScreen(
+                                            profile = profile,
+                                            isAdmin = isAdmin,
+                                            onlineCount = onlineCnt,
+                                            activeRoomsCount = adminRooms.size,
+                                            guns = guns,
+                                            rejoinableRooms = rejoinableRooms,
+                                            onStartPractice = {
+                                                matchViewModel.endSession()
+                                                setOverlay(
+                                                    if (settings.safetyAccepted) OverlayRoute.GAME_PRACTICE
+                                                    else OverlayRoute.SAFETY_PRACTICE,
+                                                )
+                                            },
+                                            onStartAirTargets = {
+                                                airViewModel.endSession()
+                                                setOverlay(
+                                                    if (settings.safetyAccepted) OverlayRoute.GAME_AIR
+                                                    else OverlayRoute.SAFETY_AIR,
+                                                )
+                                            },
+                                            onOpenLobby = {
+                                                setOverlay(
+                                                    if (settings.safetyAccepted) OverlayRoute.LOBBY
+                                                    else OverlayRoute.SAFETY_MULTIPLAYER,
+                                                )
+                                            },
+                                            onRejoinRoom = { room ->
+                                                viewModel.setActiveRoomCode(room.code)
+                                                viewModel.setConnectionStatus(room, true)
+                                                setOverlay(
+                                                    if (room.status == "active") OverlayRoute.GAME_MULTIPLAYER
+                                                    else OverlayRoute.LOBBY,
+                                                )
+                                            },
+                                            onOpenArmory = { setActiveTab(MainTab.ARMORY) },
+                                            onOpenSettings = { setActiveTab(MainTab.SETTINGS) },
+                                            onOpenAvatar = { setOverlay(OverlayRoute.AVATAR) },
+                                            onOpenAdmin = {
+                                                if (isAdmin) setOverlay(OverlayRoute.ADMIN)
+                                            },
+                                        )
+                                    }
+                                    MainTab.ARMORY -> GunStoreScreen(
                                         profile = profile,
-                                        isAdmin = isAdmin,
-                                        onlineCount = onlineCnt,
-                                        activeRoomsCount = adminRooms.size,
                                         guns = guns,
-                                        rejoinableRooms = rejoinableRooms,
-                                        onStartPractice = {
-                                            overlay = if (settings.safetyAccepted) {
-                                                OverlayRoute.GAME_PRACTICE
-                                            } else {
-                                                OverlayRoute.SAFETY_PRACTICE
-                                            }
-                                        },
-                                        onOpenLobby = {
-                                            overlay = if (settings.safetyAccepted) {
-                                                OverlayRoute.LOBBY
-                                            } else {
-                                                OverlayRoute.SAFETY_MULTIPLAYER
-                                            }
-                                        },
-                                        onRejoinRoom = { room ->
-                                            viewModel.setActiveRoomCode(room.code)
-                                            viewModel.setConnectionStatus(room, true)
-                                            overlay = if (room.status == "active") OverlayRoute.GAME_MULTIPLAYER else OverlayRoute.LOBBY
-                                        },
-                                        onOpenArmory = { activeTab = MainTab.ARMORY },
-                                        onOpenSettings = { activeTab = MainTab.SETTINGS },
-                                        onOpenAdmin = {
-                                            if (isAdmin) overlay = OverlayRoute.ADMIN
-                                        },
+                                        isBusy = isBusy,
+                                        onEquipGun = viewModel::selectGun,
+                                        onBuyGun = viewModel::buyGun,
+                                    )
+                                    MainTab.PROFILE -> ProfileScreen(
+                                        profile = profile,
+                                        matches = matches,
+                                        onUpdateCallsign = viewModel::updateCallsign,
+                                        onEditAvatar = { setOverlay(OverlayRoute.AVATAR) },
+                                        onSignOut = performSignOut,
+                                    )
+                                    MainTab.SETTINGS -> SettingsScreen(
+                                        settings = settings,
+                                        onToggleBlood = viewModel::setBloodEffects,
+                                        onToggleSound = viewModel::setSoundEnabled,
+                                        onToggleHaptics = viewModel::setHapticsEnabled,
+                                        onToggleSkeleton = viewModel::setSkeletonOverlay,
+                                        onChangeSensitivity = viewModel::setAimSensitivity,
+                                        onShowSafetyAgain = { setOverlay(OverlayRoute.SAFETY_REVIEW) },
+                                        onSignOut = performSignOut,
                                     )
                                 }
-                                MainTab.ARMORY -> GunStoreScreen(
-                                    profile = profile,
-                                    guns = guns,
-                                    isBusy = isBusy,
-                                    onEquipGun = viewModel::selectGun,
-                                    onBuyGun = viewModel::buyGun,
-                                )
-                                MainTab.PROFILE -> ProfileScreen(
-                                    profile = profile,
-                                    matches = matches,
-                                    onUpdateCallsign = viewModel::updateCallsign,
-                                    onSignOut = performSignOut,
-                                )
-                                MainTab.SETTINGS -> SettingsScreen(
-                                    settings = settings,
-                                    onToggleBlood = viewModel::setBloodEffects,
-                                    onToggleSound = viewModel::setSoundEnabled,
-                                    onToggleHaptics = viewModel::setHapticsEnabled,
-                                    onToggleSkeleton = viewModel::setSkeletonOverlay,
-                                    onShowSafetyAgain = { overlay = OverlayRoute.SAFETY_REVIEW },
-                                    onSignOut = performSignOut,
-                                )
                             }
                         }
                     }

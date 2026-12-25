@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -202,30 +203,21 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
         painterResource(R.drawable.img_hero_arena_1798132701669)
     } else null
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianVoid)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .widthIn(max = 520.dp)
-                .align(Alignment.Center)
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = SlateCard,
-                    border = BorderStroke(1.dp, SlateBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+        val isWide = maxWidth >= 600.dp
+
+        val heroCard: @Composable () -> Unit = {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = SlateCard,
+                border = BorderStroke(1.dp, SlateBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                     Box {
                         AsyncImage(
                             model = R.drawable.img_hero_arena_1798132701669,
@@ -283,9 +275,13 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
                         }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(28.dp))
-
+        val authSection: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     text = "Turn any room into a real-life tactical arena",
                     style = MaterialTheme.typography.headlineMedium,
@@ -299,9 +295,7 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
+                Spacer(modifier = Modifier.height(18.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -310,14 +304,7 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
                     FeaturePill(Icons.Filled.Groups, "1v1 Rooms", Modifier.weight(1f))
                     FeaturePill(Icons.Filled.Security, "On-Device", Modifier.weight(1f))
                 }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+                Spacer(modifier = Modifier.height(22.dp))
                 errorMessage?.let { msg ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -340,7 +327,6 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
                         }
                     }
                 }
-
                 Button(
                     onClick = {
                         errorMessage = null
@@ -385,14 +371,42 @@ fun LoginScreen(onAuthSuccess: () -> Unit) {
                         Text(stringResource(R.string.sign_in_google), style = MaterialTheme.typography.labelLarge)
                     }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Google Sign-In only. Roles and bans are enforced server-side.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+            }
+        }
+
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) { heroCard() }
+                Box(modifier = Modifier.weight(1f)) { authSection() }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .widthIn(max = 520.dp)
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                heroCard()
+                authSection()
             }
         }
     }
@@ -452,11 +466,13 @@ fun BannedScreen(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
+                .widthIn(max = 520.dp)
                 .testTag("banned_screen_card"),
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Surface(
@@ -555,84 +571,111 @@ fun SafetyScreen(
         painterResource(R.drawable.img_safety_banner_1798132703246)
     } else null
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianVoid)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .widthIn(max = 520.dp)
-                .align(Alignment.Center)
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, SafeEmerald.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                AsyncImage(
-                    model = R.drawable.img_safety_banner_1798132703246,
-                    contentDescription = "Safe indoor AR play illustration",
-                    placeholder = safetyPainter,
-                    error = safetyPainter,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f),
+        val isWide = maxWidth >= 600.dp
+
+        val headerContent: @Composable () -> Unit = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, SafeEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AsyncImage(
+                        model = R.drawable.img_safety_banner_1798132703246,
+                        contentDescription = "Safe indoor AR play illustration",
+                        placeholder = safetyPainter,
+                        error = safetyPainter,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f),
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.safety_title),
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Read and confirm before launching the camera arena.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
-            Spacer(modifier = Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.safety_title),
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Read and confirm before launching the camera arena.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(18.dp))
+        }
 
-            SafetyRuleCard(Icons.Filled.Home, stringResource(R.string.safety_rule_indoor))
-            Spacer(modifier = Modifier.height(10.dp))
-            SafetyRuleCard(Icons.Filled.Groups, stringResource(R.string.safety_rule_consent))
-            Spacer(modifier = Modifier.height(10.dp))
-            SafetyRuleCard(Icons.Filled.VisibilityOff, stringResource(R.string.safety_rule_strangers))
-            Spacer(modifier = Modifier.height(10.dp))
-            SafetyRuleCard(Icons.Filled.Warning, stringResource(R.string.safety_rule_aware))
-
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = SafeEmerald, contentColor = ObsidianVoid),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("safety_confirm_button"),
-            ) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null)
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(stringResource(R.string.safety_confirm), style = MaterialTheme.typography.labelLarge)
+        val rulesAndActions: @Composable () -> Unit = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                SafetyRuleCard(Icons.Filled.Home, stringResource(R.string.safety_rule_indoor))
+                Spacer(modifier = Modifier.height(10.dp))
+                SafetyRuleCard(Icons.Filled.Groups, stringResource(R.string.safety_rule_consent))
+                Spacer(modifier = Modifier.height(10.dp))
+                SafetyRuleCard(Icons.Filled.VisibilityOff, stringResource(R.string.safety_rule_strangers))
+                Spacer(modifier = Modifier.height(10.dp))
+                SafetyRuleCard(Icons.Filled.Warning, stringResource(R.string.safety_rule_aware))
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.buttonColors(containerColor = SafeEmerald, contentColor = ObsidianVoid),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("safety_confirm_button"),
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(stringResource(R.string.safety_confirm), style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onBack,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("safety_back_button"),
+                ) {
+                    Text("Go Back", style = MaterialTheme.typography.labelLarge)
+                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onBack,
-                shape = RoundedCornerShape(14.dp),
+        }
+
+        if (isWide) {
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("safety_back_button"),
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Go Back", style = MaterialTheme.typography.labelLarge)
+                Box(modifier = Modifier.weight(1f)) { headerContent() }
+                Box(modifier = Modifier.weight(1f)) { rulesAndActions() }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .widthIn(max = 520.dp)
+                    .align(Alignment.Center)
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                headerContent()
+                rulesAndActions()
             }
         }
     }

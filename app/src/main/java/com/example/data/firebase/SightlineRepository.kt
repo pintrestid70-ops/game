@@ -2,9 +2,11 @@ package com.example.data.firebase
 
 import android.os.Build
 import com.example.data.model.AdminLog
+import com.example.data.model.AvatarConfig
 import com.example.data.model.BanDuration
 import com.example.data.model.GameRoom
 import com.example.data.model.GunConfig
+import com.example.data.model.MatchQueueEntry
 import com.example.data.model.MatchRecord
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponCatalog
@@ -123,6 +125,18 @@ class SightlineRepository(
             db.collection("users").document(uid).update(
                 mapOf(
                     "name" to trimmed,
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+
+    suspend fun updateAvatar(userId: String, avatar: AvatarConfig): Result<Unit> =
+        safeUpdate("users/$userId", OperationType.UPDATE) {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user avatar update." }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "avatar" to avatar.copy(configured = true).toFirestoreMap(),
                     "lastSeen" to FieldValue.serverTimestamp(),
                 ),
             ).await()
@@ -274,6 +288,8 @@ class SightlineRepository(
                 "startedAtMillis" to 0L,
                 "winnerUid" to "",
                 "lastHitNote" to "Room created",
+                "hostAvatar" to profile.avatarConfig.toFirestoreMap(),
+                "guestAvatar" to emptyMap<String, String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -310,6 +326,7 @@ class SightlineRepository(
                     "guestUid" to uid,
                     "guestName" to profile.name.take(80).ifBlank { "Agent" },
                     "guestGun" to (profile.selectedGun.takeIf { it in WeaponCatalog.orderedIds } ?: "pistol"),
+                    "guestAvatar" to profile.avatarConfig.toFirestoreMap(),
                     "guestReady" to false,
                     "guestConnected" to true,
                     "memberUids" to listOf(room.hostUid, uid),
@@ -368,6 +385,7 @@ class SightlineRepository(
                         "guestUid" to "",
                         "guestName" to "",
                         "guestGun" to "pistol",
+                        "guestAvatar" to emptyMap<String, String>(),
                         "guestReady" to false,
                         "guestConnected" to false,
                         "memberUids" to listOf(room.hostUid),
@@ -455,29 +473,235 @@ class SightlineRepository(
 
     suspend fun finishRoom(room: GameRoom): Result<GameRoom> {
         return try {
-            val winnerUid = when {
-                room.hostKills > room.guestKills -> room.hostUid
-                room.guestKills > room.hostKills -> room.guestUid
-                else -> "draw"
-            }
             val ref = db.collection("rooms").document(room.code)
-            if (room.status == "active") {
-                ref.update(
+            val resultRoom = db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (!snap.exists()) return@runTransaction room
+                val fresh = snap.toObject(GameRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return@runTransaction room
+                if (fresh.status != "active") return@runTransaction fresh
+                val winnerUid = when {
+                    fresh.hostKills > fresh.guestKills -> fresh.hostUid
+                    fresh.guestKills > fresh.hostKills -> fresh.guestUid
+                    else -> "draw"
+                }
+                tx.update(
+                    ref,
                     mapOf(
                         "status" to "finished",
                         "winnerUid" to winnerUid,
                         "lastHitNote" to "Match complete",
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
-                ).await()
-            }
-            Result.success(room.copy(status = "finished", winnerUid = winnerUid))
+                )
+                fresh.copy(status = "finished", winnerUid = winnerUid)
+            }.await()
+            Result.success(resultRoom)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "rooms/${room.code}")
             Result.failure(e)
         }
+    }
+
+    // ---------- RANDOM MATCHMAKING QUEUE ----------
+
+    fun observeQueueEntry(userId: String): Flow<MatchQueueEntry?> =
+        db.collection("matchQueue").document(userId)
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) null
+                else snapshot.toObject(MatchQueueEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logFlowError(error, OperationType.GET, "matchQueue/$userId", userId)
+                throw error
+            }
+
+    suspend fun enqueueMatchmaking(profile: UserProfile): Result<Unit> =
+        safeUpdate("matchQueue/${profile.id}", OperationType.WRITE) {
+            val uid = requireUserId()
+            check(uid == profile.id) { "Refusing cross-user matchmaking enqueue." }
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "uid" to uid,
+                "name" to profile.name.take(80).ifBlank { "Agent" },
+                "gun" to (profile.selectedGun.takeIf { it in WeaponCatalog.orderedIds } ?: "pistol"),
+                "avatar" to profile.avatarConfig.toFirestoreMap(),
+                "status" to "searching",
+                "roomCode" to "",
+                "matchedByUid" to "",
+                "heartbeatMillis" to now,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.collection("matchQueue").document(uid).set(payload).await()
+        }
+
+    suspend fun refreshQueueHeartbeat(userId: String): Result<Unit> =
+        safeUpdate("matchQueue/$userId", OperationType.UPDATE) {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.collection("matchQueue").document(uid).update(
+                mapOf(
+                    "heartbeatMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+
+    suspend fun cancelMatchmaking(userId: String): Result<Unit> =
+        safeUpdate("matchQueue/$userId", OperationType.DELETE) {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.collection("matchQueue").document(uid).delete().await()
+        }
+
+    /**
+     * Scans searching queue entries, removes stale entries (> 20s heartbeat age),
+     * and atomically claims one fresh opponent in a Firestore transaction so two
+     * players can never claim the same opponent.
+     *
+     * Returns Pair(matchedRoomCodeOrNull, staleRemovedCount).
+     */
+    suspend fun attemptAtomicMatchmaking(profile: UserProfile, durationSec: Long = 120L): Result<Pair<String?, Int>> {
+        val myUid = requireUserId()
+        return try {
+            val now = System.currentTimeMillis()
+            val snap = db.collection("matchQueue")
+                .whereEqualTo("status", "searching")
+                .limit(20)
+                .get()
+                .await()
+
+            var staleRemoved = 0
+            val candidates = mutableListOf<MatchQueueEntry>()
+            for (doc in snap.documents) {
+                val entry = doc.toObject(MatchQueueEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: continue
+                if (entry.uid == myUid) continue
+                val ageMs = now - entry.heartbeatMillis
+                if (ageMs > STALE_QUEUE_DELETE_MS) {
+                    try {
+                        doc.reference.delete().await()
+                        staleRemoved++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Benign race: another player or owner already deleted/refreshed it
+                        android.util.Log.w("SightlineRepo", "Stale queue cleanup skipped for ${doc.id}: ${e.message}")
+                    }
+                } else if (ageMs <= FRESH_QUEUE_MAX_AGE_MS) {
+                    candidates.add(entry)
+                }
+            }
+
+            // Oldest waiting fresh opponent first
+            val ordered = candidates.sortedBy { it.heartbeatMillis }
+            for (opponent in ordered) {
+                val code = Random.nextInt(100000, 999999).toString()
+                val myQueueRef = db.collection("matchQueue").document(myUid)
+                val oppQueueRef = db.collection("matchQueue").document(opponent.uid)
+                val roomRef = db.collection("rooms").document(code)
+
+                val claimedRoomCode: String? = try {
+                    db.runTransaction { tx ->
+                        val mySnap = tx.get(myQueueRef)
+                        val oppSnap = tx.get(oppQueueRef)
+                        val roomSnap = tx.get(roomRef)
+                        if (!mySnap.exists() || !oppSnap.exists() || roomSnap.exists()) {
+                            return@runTransaction null
+                        }
+                        val myFresh = mySnap.toObject(MatchQueueEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        val oppFresh = oppSnap.toObject(MatchQueueEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        if (myFresh?.status != "searching" || oppFresh?.status != "searching") {
+                            return@runTransaction null
+                        }
+                        val txNow = System.currentTimeMillis()
+                        if (txNow - oppFresh.heartbeatMillis > FRESH_QUEUE_MAX_AGE_MS) {
+                            return@runTransaction null
+                        }
+
+                        val safeDuration = durationSec.coerceIn(30L, 600L)
+                        val roomPayload = mapOf(
+                            "code" to code,
+                            "status" to "waiting",
+                            "hostUid" to myUid,
+                            "hostName" to profile.name.take(80).ifBlank { "Agent" },
+                            "hostGun" to (profile.selectedGun.takeIf { it in WeaponCatalog.orderedIds } ?: "pistol"),
+                            "hostReady" to false,
+                            "hostHealth" to 100L,
+                            "hostKills" to 0L,
+                            "hostDeaths" to 0L,
+                            "hostShots" to 0L,
+                            "hostHits" to 0L,
+                            "hostConnected" to true,
+                            "guestUid" to oppFresh.uid,
+                            "guestName" to oppFresh.name.take(80).ifBlank { "Opponent" },
+                            "guestGun" to (oppFresh.gun.takeIf { it in WeaponCatalog.orderedIds } ?: "pistol"),
+                            "guestReady" to false,
+                            "guestHealth" to 100L,
+                            "guestKills" to 0L,
+                            "guestDeaths" to 0L,
+                            "guestShots" to 0L,
+                            "guestHits" to 0L,
+                            "guestConnected" to true,
+                            "memberUids" to listOf(myUid, oppFresh.uid),
+                            "durationSec" to safeDuration,
+                            "startedAtMillis" to 0L,
+                            "winnerUid" to "",
+                            "lastHitNote" to "Random match found!",
+                            "hostAvatar" to profile.avatarConfig.toFirestoreMap(),
+                            "guestAvatar" to oppFresh.avatarConfig.toFirestoreMap(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        tx.set(roomRef, roomPayload)
+                        tx.update(
+                            oppQueueRef,
+                            mapOf(
+                                "status" to "matched",
+                                "roomCode" to code,
+                                "matchedByUid" to myUid,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        tx.update(
+                            myQueueRef,
+                            mapOf(
+                                "status" to "matched",
+                                "roomCode" to code,
+                                "matchedByUid" to myUid,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                        code
+                    }.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Transaction contention means another player claimed this opponent first — continue to next!
+                    android.util.Log.w("SightlineRepo", "Matchmaking tx aborted for ${opponent.uid}: ${e.message}")
+                    null
+                }
+
+                if (claimedRoomCode != null) {
+                    return Result.success(claimedRoomCode to staleRemoved)
+                }
+            }
+            Result.success(null to staleRemoved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "matchQueue")
+            Result.failure(e)
+        }
+    }
+
+    private companion object {
+        const val FRESH_QUEUE_MAX_AGE_MS = 16_000L
+        const val STALE_QUEUE_DELETE_MS = 21_000L
     }
 
     // ---------- MATCHES HISTORY ----------

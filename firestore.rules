@@ -70,6 +70,26 @@ service cloud.firestore {
 
     // ---------- Validation Blueprints ----------
 
+    function isValidAvatar(avatar) {
+      return avatar is map &&
+             avatar.size() <= 11 &&
+             avatar.keys().hasOnly([
+               'configured', 'faceShape', 'skinTone', 'hairStyle', 'hairColor',
+               'eyeStyle', 'eyeColor', 'glasses', 'beard', 'outfit', 'outfitColor'
+             ]) &&
+             (!('configured' in avatar) || avatar.configured in ['true', 'false']) &&
+             (!('faceShape' in avatar) || avatar.faceShape in ['oval', 'round', 'square', 'heart', 'diamond']) &&
+             (!('skinTone' in avatar) || avatar.skinTone in ['fair', 'warm', 'tan', 'olive', 'brown', 'deep']) &&
+             (!('hairStyle' in avatar) || avatar.hairStyle in ['buzz', 'spiky', 'parted', 'curly', 'mohawk', 'bob', 'long', 'ponytail', 'none']) &&
+             (!('hairColor' in avatar) || avatar.hairColor in ['black', 'espresso', 'chestnut', 'auburn', 'blonde', 'silver', 'cyan']) &&
+             (!('eyeStyle' in avatar) || avatar.eyeStyle in ['focused', 'sharp', 'wide', 'calm']) &&
+             (!('eyeColor' in avatar) || avatar.eyeColor in ['dark', 'brown', 'hazel', 'green', 'blue', 'amber']) &&
+             (!('glasses' in avatar) || avatar.glasses in ['none', 'visor', 'tactical', 'aviator', 'round']) &&
+             (!('beard' in avatar) || avatar.beard in ['none', 'stubble', 'goatee', 'mustache', 'full']) &&
+             (!('outfit' in avatar) || avatar.outfit in ['recon', 'striker', 'medic', 'phantom', 'commander']) &&
+             (!('outfitColor' in avatar) || avatar.outfitColor in ['cyan', 'crimson', 'emerald', 'amber', 'slate', 'violet']);
+    }
+
     function isValidUser(data) {
       return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
@@ -91,7 +111,8 @@ service cloud.firestore {
              data.matches is int && data.matches >= 0 && data.matches <= 10000000 &&
              data.shots is int && data.shots >= 0 && data.shots <= 100000000 &&
              data.hits is int && data.hits >= 0 && data.hits <= 100000000 &&
-             data.coins is int && data.coins >= 0 && data.coins <= 10000000;
+             data.coins is int && data.coins >= 0 && data.coins <= 10000000 &&
+             (!('avatar' in data) || isValidAvatar(data.avatar));
     }
 
     function isValidGunConfig(data) {
@@ -137,12 +158,35 @@ service cloud.firestore {
              data.startedAtMillis is int && data.startedAtMillis >= 0 && data.startedAtMillis <= 9999999999999 &&
              data.winnerUid is string && data.winnerUid.size() <= 128 &&
              data.lastHitNote is string && data.lastHitNote.size() <= 160 &&
+             (!('hostAvatar' in data) || isValidAvatar(data.hostAvatar)) &&
+             (!('guestAvatar' in data) || isValidAvatar(data.guestAvatar)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function validCombatRange(inc, ex) {
+      return inc.updatedAt is timestamp &&
+             inc.updatedAt <= request.time &&
+             inc.lastHitNote is string && inc.lastHitNote.size() <= 160 &&
+             inc.hostHealth is int && inc.hostHealth >= 0 && inc.hostHealth <= 100 &&
+             inc.guestHealth is int && inc.guestHealth >= 0 && inc.guestHealth <= 100 &&
+             inc.hostKills is int && inc.hostKills >= 0 && inc.hostKills <= 500 &&
+             inc.guestKills is int && inc.guestKills >= 0 && inc.guestKills <= 500 &&
+             inc.hostDeaths is int && inc.hostDeaths >= 0 && inc.hostDeaths <= 500 &&
+             inc.guestDeaths is int && inc.guestDeaths >= 0 && inc.guestDeaths <= 500 &&
+             inc.hostShots is int && inc.hostShots >= 0 && inc.hostShots <= 10000 &&
+             inc.guestShots is int && inc.guestShots >= 0 && inc.guestShots <= 10000 &&
+             inc.hostHits is int && inc.hostHits >= 0 && inc.hostHits <= 10000 &&
+             inc.guestHits is int && inc.guestHits >= 0 && inc.guestHits <= 10000 &&
+             isValidGunId(inc.hostGun) &&
+             isValidGunId(inc.guestGun) &&
+             inc.hostConnected is bool &&
+             inc.guestConnected is bool &&
+             inc.code == ex.code;
+    }
+
     function isValidMatch(data) {
-      return data.mode in ['practice', 'multiplayer'] &&
+      return data.mode in ['practice', 'multiplayer', 'bot', 'air'] &&
              data.roomCode is string && data.roomCode.size() <= 16 &&
              data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 2 &&
              (data.participantUids.size() == 0 || data.participantUids[0] is string) &&
@@ -173,6 +217,125 @@ service cloud.firestore {
              data.targetId is string && data.targetId.size() <= 128 &&
              data.details is string && data.details.size() <= 500 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidQueueEntry(data, queueUid) {
+      return data.uid == queueUid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isValidGunId(data.gun) &&
+             (!('avatar' in data) || isValidAvatar(data.avatar)) &&
+             data.status in ['searching', 'matched'] &&
+             (data.roomCode == '' || isValidRoomCode(data.roomCode)) &&
+             data.matchedByUid is string && data.matchedByUid.size() <= 128 &&
+             data.heartbeatMillis is int && data.heartbeatMillis >= 0 && data.heartbeatMillis <= 9999999999999 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Strict per-player combat anti-cheat: players can NEVER edit their own health, kills, or deaths directly
+    function validHostCombat(inc, ex, changed) {
+      return request.auth.uid == ex.hostUid &&
+             changed.hasOnly([
+               'hostGun', 'hostConnected', 'hostShots', 'hostHits',
+               'guestHealth', 'hostKills', 'guestDeaths', 'lastHitNote', 'updatedAt'
+             ]) &&
+             inc.hostShots >= ex.hostShots &&
+             inc.hostShots <= ex.hostShots + 5 &&
+             (
+               (inc.hostHits == ex.hostHits && inc.guestHealth == ex.guestHealth && inc.hostKills == ex.hostKills && inc.guestDeaths == ex.guestDeaths) ||
+               (inc.hostHits == ex.hostHits + 1 && (
+                 (inc.guestHealth < ex.guestHealth && inc.guestHealth >= 0 && inc.hostKills == ex.hostKills && inc.guestDeaths == ex.guestDeaths) ||
+                 (ex.guestHealth > 0 && inc.guestHealth == 100 && inc.hostKills == ex.hostKills + 1 && inc.guestDeaths == ex.guestDeaths + 1)
+               ))
+             );
+    }
+
+    function validGuestCombat(inc, ex, changed) {
+      return request.auth.uid == ex.guestUid &&
+             changed.hasOnly([
+               'guestGun', 'guestConnected', 'guestShots', 'guestHits',
+               'hostHealth', 'guestKills', 'hostDeaths', 'lastHitNote', 'updatedAt'
+             ]) &&
+             inc.guestShots >= ex.guestShots &&
+             inc.guestShots <= ex.guestShots + 5 &&
+             (
+               (inc.guestHits == ex.guestHits && inc.hostHealth == ex.hostHealth && inc.guestKills == ex.guestKills && inc.hostDeaths == ex.hostDeaths) ||
+               (inc.guestHits == ex.guestHits + 1 && (
+                 (inc.hostHealth < ex.hostHealth && inc.hostHealth >= 0 && inc.guestKills == ex.guestKills && inc.hostDeaths == ex.hostDeaths) ||
+                 (ex.hostHealth > 0 && inc.hostHealth == 100 && inc.guestKills == ex.guestKills + 1 && inc.hostDeaths == ex.hostDeaths + 1)
+               ))
+             );
+    }
+
+    function validFinishWinner(inc, ex) {
+      return (ex.hostKills > ex.guestKills && inc.winnerUid == ex.hostUid) ||
+             (ex.guestKills > ex.hostKills && inc.winnerUid == ex.guestUid) ||
+             (ex.hostKills == ex.guestKills && inc.winnerUid == 'draw');
+    }
+
+    function canUpdateRoom(inc, ex) {
+      let changed = inc.diff(ex).affectedKeys();
+      return inc.updatedAt is timestamp && inc.updatedAt <= request.time && (
+        (
+          ex.status == 'waiting' && (
+            // Action: Guest joins an open waiting room (banned users blocked by isNotBanned)
+            (
+              ex.guestUid == '' &&
+              request.auth.uid != ex.hostUid &&
+              isNotBanned() &&
+              inc.guestUid == request.auth.uid &&
+              inc.guestName is string && inc.guestName.size() <= 80 &&
+              isValidGunId(inc.guestGun) &&
+              inc.guestReady is bool &&
+              inc.guestConnected is bool &&
+              (!('guestAvatar' in inc) || isValidAvatar(inc.guestAvatar)) &&
+              inc.memberUids == [ex.hostUid, request.auth.uid] &&
+              changed.hasOnly([
+                'guestUid', 'guestName', 'guestGun', 'guestAvatar', 'guestReady', 'guestConnected', 'memberUids', 'updatedAt'
+              ])
+            ) ||
+            // Action: Waiting lobby updates (ready toggle, gun pick, reconnect, leave)
+            (
+              request.auth.uid in ex.memberUids &&
+              inc.status == 'waiting' &&
+              isValidGunId(inc.hostGun) &&
+              isValidGunId(inc.guestGun) &&
+              inc.hostReady is bool && inc.guestReady is bool &&
+              inc.hostConnected is bool && inc.guestConnected is bool &&
+              inc.memberUids is list && inc.memberUids.size() >= 1 && inc.memberUids.size() <= 2 &&
+              (!changed.hasAny(['hostAvatar']) || !('hostAvatar' in inc) || isValidAvatar(inc.hostAvatar)) &&
+              (!changed.hasAny(['guestAvatar']) || !('guestAvatar' in inc) || isValidAvatar(inc.guestAvatar)) &&
+              changed.hasOnly([
+                'hostGun', 'hostAvatar', 'hostReady', 'hostConnected',
+                'guestUid', 'guestName', 'guestGun', 'guestAvatar', 'guestReady', 'guestConnected',
+                'memberUids', 'updatedAt'
+              ])
+            ) ||
+            // Action: Host starts match when both players are ready
+            (
+              request.auth.uid == ex.hostUid &&
+              ex.guestUid != '' &&
+              ex.hostReady == true &&
+              ex.guestReady == true &&
+              inc.status == 'active' &&
+              inc.hostHealth == 100 &&
+              inc.guestHealth == 100 &&
+              inc.startedAtMillis is int && inc.startedAtMillis >= 0 && inc.startedAtMillis <= 9999999999999 &&
+              inc.lastHitNote is string && inc.lastHitNote.size() <= 160 &&
+              changed.hasOnly([
+                'status', 'startedAtMillis', 'hostHealth', 'guestHealth', 'lastHitNote', 'updatedAt'
+              ])
+            )
+          )
+        ) ||
+        (
+          ex.status == 'active' &&
+          request.auth.uid in ex.memberUids && (
+            (inc.status == 'active' && validCombatRange(inc, ex) && (validHostCombat(inc, ex, changed) || validGuestCombat(inc, ex, changed))) ||
+            (inc.status == 'finished' && inc.lastHitNote is string && inc.lastHitNote.size() <= 160 && changed.hasOnly(['status', 'winnerUid', 'lastHitNote', 'updatedAt']) && validFinishWinner(inc, ex))
+          )
+        )
+      );
     }
 
     // ---------- /users/{userId} ----------
@@ -232,7 +395,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().coins <= existing().coins + 250 &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'photo', 'lastSeen', 'deviceModel', 'selectedGun', 'ownedGuns',
+            'name', 'photo', 'avatar', 'lastSeen', 'deviceModel', 'selectedGun', 'ownedGuns',
             'kills', 'deaths', 'matches', 'shots', 'hits', 'coins'
           ])
         )
@@ -274,88 +437,95 @@ service cloud.firestore {
                        isValidRoom(incoming()) &&
                        incoming().code == roomId &&
                        incoming().hostUid == request.auth.uid &&
-                       incoming().guestUid == '' &&
                        incoming().status == 'waiting' &&
-                       incoming().memberUids == [request.auth.uid] &&
                        incoming().hostHealth == 100 &&
                        incoming().guestHealth == 100 &&
-                       incoming().winnerUid == '';
+                       incoming().hostKills == 0 &&
+                       incoming().guestKills == 0 &&
+                       incoming().hostDeaths == 0 &&
+                       incoming().guestDeaths == 0 &&
+                       incoming().hostShots == 0 &&
+                       incoming().guestShots == 0 &&
+                       incoming().hostHits == 0 &&
+                       incoming().guestHits == 0 &&
+                       incoming().winnerUid == '' &&
+                       (
+                         // Standard private room create
+                         (
+                           incoming().guestUid == '' &&
+                           incoming().memberUids == [request.auth.uid]
+                         ) ||
+                         // Atomic random matchmaking transaction create
+                         (
+                           incoming().guestUid != '' &&
+                           incoming().guestUid != request.auth.uid &&
+                           incoming().memberUids == [request.auth.uid, incoming().guestUid] &&
+                           exists(/databases/$(database)/documents/matchQueue/$(incoming().guestUid)) &&
+                           get(/databases/$(database)/documents/matchQueue/$(incoming().guestUid)).data.status == 'searching' &&
+                           getAfter(/databases/$(database)/documents/matchQueue/$(incoming().guestUid)).data.status == 'matched' &&
+                           getAfter(/databases/$(database)/documents/matchQueue/$(incoming().guestUid)).data.roomCode == roomId &&
+                           getAfter(/databases/$(database)/documents/matchQueue/$(incoming().guestUid)).data.matchedByUid == request.auth.uid
+                         )
+                       );
 
       // Terminal state lock: finished rooms cannot be mutated except by admins
-      allow update: if isValidRoomCode(roomId) && isSignedIn() && isValidRoom(incoming()) && (
-        isAdmin() ||
-        (
-          existing().status != 'finished' &&
-          incoming().code == existing().code &&
-          incoming().hostUid == existing().hostUid &&
-          incoming().createdAt == existing().createdAt &&
-          (
-            // Action: Guest joins an open waiting room (banned users blocked by isNotBanned)
-            (
-              existing().status == 'waiting' &&
-              existing().guestUid == '' &&
-              request.auth.uid != existing().hostUid &&
-              isNotBanned() &&
-              incoming().guestUid == request.auth.uid &&
-              incoming().memberUids == [existing().hostUid, request.auth.uid] &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'guestUid', 'guestName', 'guestGun', 'guestReady', 'guestConnected', 'memberUids', 'updatedAt'
-              ])
-            ) ||
-            // Action: Waiting lobby updates (ready toggle, gun pick, reconnect, leave)
-            (
-              existing().status == 'waiting' &&
-              request.auth.uid in existing().memberUids &&
-              incoming().status == 'waiting' &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'hostGun', 'hostReady', 'hostConnected',
-                'guestUid', 'guestName', 'guestGun', 'guestReady', 'guestConnected',
-                'memberUids', 'updatedAt'
-              ])
-            ) ||
-            // Action: Host starts match when both players are ready
-            (
-              existing().status == 'waiting' &&
-              request.auth.uid == existing().hostUid &&
-              existing().guestUid != '' &&
-              existing().hostReady == true &&
-              existing().guestReady == true &&
-              incoming().status == 'active' &&
-              incoming().memberUids == existing().memberUids &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'startedAtMillis', 'hostHealth', 'guestHealth', 'lastHitNote', 'updatedAt'
-              ])
-            ) ||
-            // Action: Active combat sync (hits, kills, respawn, gun swap, connection state)
-            (
-              existing().status == 'active' &&
-              request.auth.uid in existing().memberUids &&
-              incoming().status == 'active' &&
-              incoming().memberUids == existing().memberUids &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'hostGun', 'hostHealth', 'hostKills', 'hostDeaths', 'hostShots', 'hostHits', 'hostConnected',
-                'guestGun', 'guestHealth', 'guestKills', 'guestDeaths', 'guestShots', 'guestHits', 'guestConnected',
-                'lastHitNote', 'updatedAt'
-              ])
-            ) ||
-            // Action: Finish match (terminal state transition)
-            (
-              existing().status == 'active' &&
-              request.auth.uid in existing().memberUids &&
-              incoming().status == 'finished' &&
-              incoming().memberUids == existing().memberUids &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'winnerUid', 'hostHealth', 'hostKills', 'hostDeaths', 'hostShots', 'hostHits',
-                'guestHealth', 'guestKills', 'guestDeaths', 'guestShots', 'guestHits', 'lastHitNote', 'updatedAt'
-              ])
-            )
-          )
-        )
+      allow update: if isValidRoomCode(roomId) && isSignedIn() && (
+        canUpdateRoom(incoming(), existing()) ||
+        (isAdmin() && isValidRoom(incoming()))
       );
 
       allow delete: if isValidRoomCode(roomId) && (
         isAdmin() ||
         (isSignedIn() && existing().hostUid == request.auth.uid && existing().status == 'waiting')
+      );
+    }
+
+    // ---------- /matchQueue/{queueUid} ----------
+    match /matchQueue/{queueUid} {
+      // Signed-in players can browse searching queue entries (contains no email/PII)
+      allow get: if isValidId(queueUid) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(queueUid) &&
+                       isOwner(queueUid) &&
+                       isNotBanned() &&
+                       isValidQueueEntry(incoming(), queueUid) &&
+                       incoming().status == 'searching' &&
+                       incoming().roomCode == '' &&
+                       incoming().matchedByUid == '';
+
+      allow update: if isValidId(queueUid) &&
+                       isSignedIn() &&
+                       isNotBanned() &&
+                       isValidQueueEntry(incoming(), queueUid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Owner refreshes heartbeat or re-enters searching state
+                         (
+                           isOwner(queueUid) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'gun', 'avatar', 'status', 'roomCode', 'matchedByUid', 'heartbeatMillis', 'updatedAt'
+                           ])
+                         ) ||
+                         // Another player atomically claims a searching entry via transaction (never double-match!)
+                         (
+                           !isOwner(queueUid) &&
+                           existing().status == 'searching' &&
+                           incoming().status == 'matched' &&
+                           isValidRoomCode(incoming().roomCode) &&
+                           incoming().matchedByUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'roomCode', 'matchedByUid', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      // Owner cancels, admin moderates, or any player cleans up stale queue entry (> 20s old heartbeat)
+      allow delete: if isValidId(queueUid) && isSignedIn() && (
+        isOwner(queueUid) ||
+        isAdmin() ||
+        existing().heartbeatMillis < request.time.toMillis() - 20000
       );
     }
 

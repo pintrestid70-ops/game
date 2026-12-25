@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +21,7 @@ class SettingsRepository(private val context: Context) {
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val SKELETON_OVERLAY = booleanPreferencesKey("skeleton_overlay")
         val SAFETY_ACCEPTED = booleanPreferencesKey("safety_accepted")
+        val AIM_SENSITIVITY = floatPreferencesKey("aim_sensitivity")
     }
 
     val settingsFlow: Flow<AppSettings> = context.sightlineDataStore.data.map { prefs ->
@@ -29,6 +31,7 @@ class SettingsRepository(private val context: Context) {
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             skeletonOverlay = prefs[Keys.SKELETON_OVERLAY] ?: true,
             safetyAccepted = prefs[Keys.SAFETY_ACCEPTED] ?: false,
+            aimSensitivity = (prefs[Keys.AIM_SENSITIVITY] ?: 1.0f).coerceIn(0.5f, 2.0f),
         )
     }
 
@@ -50,5 +53,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSafetyAccepted(accepted: Boolean) {
         context.sightlineDataStore.edit { it[Keys.SAFETY_ACCEPTED] = accepted }
+    }
+
+    suspend fun setAimSensitivity(value: Float) {
+        context.sightlineDataStore.edit { it[Keys.AIM_SENSITIVITY] = value.coerceIn(0.5f, 2.0f) }
     }
 }

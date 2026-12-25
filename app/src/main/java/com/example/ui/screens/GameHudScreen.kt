@@ -1,12 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
+import android.net.Uri
+import android.provider.Settings
+import android.util.Log
+import android.view.Surface as AndroidSurface
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,10 +29,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,14 +47,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,9 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,17 +75,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.firebase.findActivity
 import com.example.data.model.AppSettings
 import com.example.data.model.GameRoom
 import com.example.data.model.GunConfig
@@ -100,8 +103,10 @@ import com.example.game.DamagePopup
 import com.example.game.DetectedPoseTarget
 import com.example.game.HitParticle
 import com.example.game.ParticleFxEngine
+import com.example.game.PoseCoordinateMapper
 import com.example.game.PoseHitDetector
 import com.example.game.WeaponAudioEngine
+import com.example.ui.components.ProfileAvatarBadge
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.OpticalCyan
@@ -109,161 +114,276 @@ import com.example.ui.theme.SafeEmerald
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateCard
 import com.example.ui.theme.TacticalCrimson
+import com.example.ui.viewmodel.GameMatchViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
+private const val TAG = "GameHudScreen"
+
 @Composable
 fun GameHudScreen(
     isMultiplayer: Boolean,
+    isBotMatch: Boolean = false,
     room: GameRoom?,
     profile: UserProfile,
     guns: Map<String, GunConfig>,
     settings: AppSettings,
+    isOnline: Boolean,
+    matchViewModel: GameMatchViewModel,
+    onRetryNetwork: () -> Unit,
     onSelectGun: (String) -> Unit,
-    onReportMultiplayerShot: (damage: Int, hitNote: String, gunId: String, shotsDelta: Int, hitsDelta: Int) -> Unit,
+    onToggleSound: (Boolean) -> Unit = {},
+    onToggleHaptics: (Boolean) -> Unit = {},
+    onSetConnected: (GameRoom, Boolean) -> Unit,
+    onReportMultiplayerShot: (
+        damage: Int,
+        hitNote: String,
+        gunId: String,
+        shotsDelta: Int,
+        hitsDelta: Int,
+        onError: (String) -> Unit,
+    ) -> Unit,
     onFinishPractice: (kills: Int, deaths: Int, shots: Int, hits: Int, gunId: String, durationSec: Int) -> Unit,
+    onFinishBot: (kills: Int, deaths: Int, botKills: Int, shots: Int, hits: Int, gunId: String, durationSec: Int) -> Unit = { _, _, _, _, _, _, _ -> },
     onFinishMultiplayer: (GameRoom) -> Unit,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    val hudState by matchViewModel.state.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
         )
     }
+    var cameraPermissionRequested by remember { mutableStateOf(false) }
+    var permanentlyDenied by remember { mutableStateOf(false) }
+    var cameraBindRetryKey by remember { mutableIntStateOf(0) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
+        cameraPermissionRequested = true
+        if (!granted) {
+            val showRationale = activity?.let {
+                ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.CAMERA)
+            } ?: true
+            permanentlyDenied = !showRationale
+        } else {
+            permanentlyDenied = false
+            cameraBindRetryKey++
+        }
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
+        if (!hasCameraPermission && !cameraPermissionRequested) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
-    BackHandler {
-        if (isMultiplayer && room != null) {
-            onExit()
-        } else {
-            onExit()
+    // Refresh permission and handle true backgrounding vs rotation config change
+    DisposableEffect(lifecycleOwner, room?.code, isMultiplayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted && !hasCameraPermission) {
+                        hasCameraPermission = true
+                        permanentlyDenied = false
+                        cameraBindRetryKey++
+                    }
+                    matchViewModel.setAppBackgrounded(false)
+                    if (isMultiplayer && room != null) {
+                        onSetConnected(room, true)
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    val isRotating = activity?.isChangingConfigurations == true
+                    if (!isRotating) {
+                        matchViewModel.setAppBackgrounded(true)
+                        if (isMultiplayer && room != null) {
+                            onSetConnected(room, false)
+                        }
+                    }
+                }
+                else -> Unit
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        onExit()
     }
 
     if (!hasCameraPermission) {
         CameraPermissionGate(
+            permanentlyDenied = permanentlyDenied,
             onGrantClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+            onOpenSettingsClick = {
+                try {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not open app settings", e)
+                    matchViewModel.setCameraError("Open Android Settings → Apps → Sightline AR → Permissions → Camera.")
+                }
+            },
             onBackClick = onExit,
         )
         return
     }
 
     val isHost = room?.hostUid == profile.id
-    val audioEngine = remember { WeaponAudioEngine() }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val sessionKey = when {
+        isMultiplayer && room != null -> "mp_${room.code}_${room.startedAtMillis}"
+        isBotMatch -> "bot_match"
+        else -> "practice"
+    }
+    val matchDuration = when {
+        isMultiplayer && room != null -> room.durationSec.toInt()
+        isBotMatch -> 120
+        else -> 180
+    }
 
-    var activeGunId by remember(profile.selectedGun) { mutableStateOf(profile.selectedGun) }
+    LaunchedEffect(sessionKey, room?.startedAtMillis, matchDuration) {
+        matchViewModel.ensureSession(
+            sessionKey = sessionKey,
+            isMultiplayer = isMultiplayer,
+            isBotMatch = isBotMatch,
+            defaultGunId = profile.selectedGun,
+            guns = guns,
+            matchDurationSec = matchDuration,
+            startedAtMillis = room?.startedAtMillis ?: 0L,
+            onTimeUp = when {
+                isMultiplayer && room != null -> { { onFinishMultiplayer(room) } }
+                isBotMatch -> {
+                    {
+                        val s = matchViewModel.state.value
+                        onFinishBot(
+                            s.localKills,
+                            s.localDeaths,
+                            s.localBotKills,
+                            s.localShots,
+                            s.localHits,
+                            s.activeGunId,
+                            s.elapsedSec,
+                        )
+                    }
+                }
+                else -> null
+            },
+        )
+    }
+
+    val activeGunId = hudState.activeGunId
     val activeGun = guns[activeGunId] ?: WeaponCatalog.defaults[activeGunId] ?: WeaponCatalog.defaults["pistol"]!!
 
-    var ammo by remember(activeGunId) { mutableIntStateOf(activeGun.magSize.toInt()) }
-    var isReloading by remember { mutableStateOf(false) }
-    var reloadProgress by remember { mutableFloatStateOf(0f) }
-    var lastShotMs by remember { mutableLongStateOf(0L) }
-    var zoomLevel by remember { mutableFloatStateOf(1f) }
-    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    val displayMyHealth = when {
+        isMultiplayer && room != null -> (if (isHost) room.hostHealth else room.guestHealth).toInt()
+        isBotMatch -> hudState.localPlayerHealth
+        else -> 100
+    }
+    val displayOppHealth = if (isMultiplayer && room != null) {
+        (if (isHost) room.guestHealth else room.hostHealth).toInt()
+    } else hudState.localTargetHealth
+    val displayMyKills = if (isMultiplayer && room != null) {
+        (if (isHost) room.hostKills else room.guestKills).toInt()
+    } else hudState.localKills
+    val displayOppKills = when {
+        isMultiplayer && room != null -> (if (isHost) room.guestKills else room.hostKills).toInt()
+        isBotMatch -> hudState.localBotKills
+        else -> 0
+    }
+    val oppName = when {
+        isMultiplayer && room != null -> (if (isHost) room.guestName else room.hostName).ifBlank { "Opponent" }
+        isBotMatch -> "RECON-9 [BOT]"
+        else -> "Target Practice"
+    }
+    val myAvatar = profile.avatarConfig
+    val oppAvatar = when {
+        isMultiplayer && room != null -> if (isHost) room.guestAvatarConfig else room.hostAvatarConfig
+        isBotMatch -> com.example.data.model.AvatarConfig(
+            configured = true,
+            faceShape = "square",
+            skinTone = "deep",
+            hairStyle = "none",
+            eyeStyle = "sharp",
+            eyeColor = "amber",
+            glasses = "visor",
+            outfit = "phantom",
+            outfitColor = "crimson",
+        )
+        else -> com.example.data.model.AvatarConfig()
+    }
 
+    // Transient per-view rendering resources (rebuilt safely on rotation without losing match state!)
+    val audioEngine = remember { WeaponAudioEngine() }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var previewUseCase by remember { mutableStateOf<Preview?>(null) }
+    var analysisUseCase by remember { mutableStateOf<ImageAnalysis?>(null) }
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
     var currentPose by remember { mutableStateOf<DetectedPoseTarget?>(null) }
-    var fps by remember { mutableIntStateOf(30) }
     var particles by remember { mutableStateOf<List<HitParticle>>(emptyList()) }
     var damagePopups by remember { mutableStateOf<List<DamagePopup>>(emptyList()) }
 
-    // Combat stats
-    var localTargetHealth by remember { mutableIntStateOf(100) }
-    var localKills by remember { mutableIntStateOf(0) }
-    var localShots by remember { mutableIntStateOf(0) }
-    var localHits by remember { mutableIntStateOf(0) }
-    var elapsedSec by remember { mutableIntStateOf(0) }
-    var matchFinishedTriggered by remember { mutableStateOf(false) }
-
-    val displayMyHealth = if (isMultiplayer && room != null) {
-        (if (isHost) room.hostHealth else room.guestHealth).toInt()
-    } else 100
-    val displayOppHealth = if (isMultiplayer && room != null) {
-        (if (isHost) room.guestHealth else room.hostHealth).toInt()
-    } else localTargetHealth
-    val displayMyKills = if (isMultiplayer && room != null) {
-        (if (isHost) room.hostKills else room.guestKills).toInt()
-    } else localKills
-    val displayOppKills = if (isMultiplayer && room != null) {
-        (if (isHost) room.guestKills else room.hostKills).toInt()
-    } else 0
-    val oppName = if (isMultiplayer && room != null) {
-        (if (isHost) room.guestName else room.hostName).ifBlank { "Opponent" }
-    } else "Target Bot"
-
-    // Visual FX Animatables
     val recoilOffset = remember { Animatable(0f) }
     val muzzleFlashAlpha = remember { Animatable(0f) }
     val hitMarkerAlpha = remember { Animatable(0f) }
     val damageVignetteAlpha = remember { Animatable(0f) }
-    var lastHitWasHead by remember { mutableStateOf(false) }
-    var killFeedMessage by remember { mutableStateOf<String?>(null) }
 
-    // Detect incoming multiplayer damage -> red screen edge flash + vibration
-    var prevMyHealth by remember { mutableIntStateOf(displayMyHealth) }
+    // Detect incoming multiplayer or bot damage -> red screen edge flash + vibration
     LaunchedEffect(displayMyHealth) {
-        if (isMultiplayer && displayMyHealth < prevMyHealth) {
+        if ((isMultiplayer || isBotMatch) && matchViewModel.updateObservedPlayerHealth(displayMyHealth)) {
             triggerHaptic(context, settings.hapticsEnabled, 90L)
             audioEngine.playDamageTaken(settings.soundEnabled)
             damageVignetteAlpha.snapTo(0.85f)
             damageVignetteAlpha.animateTo(0f, tween(600))
         }
-        prevMyHealth = displayMyHealth
     }
 
     // Show opponent kill feed updates in multiplayer
     LaunchedEffect(room?.lastHitNote) {
         val note = room?.lastHitNote
         if (isMultiplayer && !note.isNullOrBlank() && note != "Match live!") {
-            killFeedMessage = note
-            delay(2200L)
-            if (killFeedMessage == note) killFeedMessage = null
+            matchViewModel.showKillFeed(note, 2200L)
         }
     }
 
     // Multiplayer finish listener
     LaunchedEffect(room?.status) {
-        if (isMultiplayer && room?.status == "finished" && !matchFinishedTriggered) {
-            matchFinishedTriggered = true
+        if (isMultiplayer && room?.status == "finished" && matchViewModel.markMatchFinished()) {
             onFinishMultiplayer(room)
         }
     }
 
-    // Match timer
-    val matchDuration = if (isMultiplayer && room != null) room.durationSec.toInt() else 180
-    LaunchedEffect(isMultiplayer, room?.startedAtMillis) {
-        while (!matchFinishedTriggered) {
-            delay(1000L)
-            if (isMultiplayer && room != null && room.startedAtMillis > 0L) {
-                elapsedSec = ((System.currentTimeMillis() - room.startedAtMillis) / 1000L).toInt().coerceAtLeast(0)
-                if (elapsedSec >= matchDuration) {
-                    matchFinishedTriggered = true
-                    onFinishMultiplayer(room)
-                }
-            } else {
-                elapsedSec++
+    // Keep live room time-up callback fresh across room updates
+    LaunchedEffect(room?.startedAtMillis, room?.durationSec) {
+        if (isMultiplayer && room != null) {
+            matchViewModel.updateMultiplayerClock(room.startedAtMillis, room.durationSec.toInt()) {
+                onFinishMultiplayer(room)
             }
         }
     }
 
-    // Particle physics loop (runs smoothly per display frame so droplets follow moving pose!)
+    // Particle physics loop (smooth per display frame so droplets follow moving pose!)
     LaunchedEffect(Unit) {
         var lastFrameNs = 0L
         while (true) {
@@ -281,11 +401,11 @@ fun GameHudScreen(
         }
     }
 
-    // Dispose audio & executor cleanly
     val poseDetector = remember {
         PoseHitDetector(
             onPoseUpdated = { pose -> currentPose = pose },
-            onFpsMeasured = { measured -> fps = measured },
+            onFpsMeasured = { measured -> matchViewModel.setFps(measured) },
+            onError = { err -> matchViewModel.setPoseError(err) },
         )
     }
 
@@ -294,48 +414,36 @@ fun GameHudScreen(
             poseDetector.close()
             audioEngine.release()
             analysisExecutor.shutdown()
+            cameraRef = null
         }
     }
 
-    // Apply zoom to CameraX whenever zoomLevel changes
-    LaunchedEffect(zoomLevel, cameraRef) {
+    // Apply zoom to CameraX whenever zoomLevel or camera binding changes
+    LaunchedEffect(hudState.zoomLevel, cameraRef) {
+        val cam = cameraRef ?: return@LaunchedEffect
         try {
-            cameraRef?.cameraControl?.setZoomRatio(zoomLevel)
-        } catch (_: Exception) {
+            cam.cameraControl.setZoomRatio(hudState.zoomLevel)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to apply camera zoom ratio ${hudState.zoomLevel}", e)
         }
     }
 
     fun startReload() {
-        if (isReloading || ammo >= activeGun.magSize.toInt()) return
-        isReloading = true
-        reloadProgress = 0f
-        audioEngine.playReload(settings.soundEnabled)
-        scope.launch {
-            val steps = 20
-            val stepDelay = (activeGun.reloadTimeMs / steps).coerceAtLeast(15L)
-            for (i in 1..steps) {
-                delay(stepDelay)
-                reloadProgress = i.toFloat() / steps.toFloat()
-            }
-            ammo = activeGun.magSize.toInt()
-            isReloading = false
-            reloadProgress = 0f
+        matchViewModel.startReload(activeGun) {
+            audioEngine.playReload(settings.soundEnabled)
         }
     }
 
     fun fireShot() {
-        val now = System.currentTimeMillis()
-        if (isReloading || now - lastShotMs < activeGun.fireRateMs) return
-        if (ammo <= 0) {
+        if (hudState.isReloading || hudState.matchFinishedTriggered) return
+        if (hudState.ammo <= 0) {
             audioEngine.playEmptyClick(settings.soundEnabled)
             startReload()
             return
         }
-        lastShotMs = now
-        ammo--
-        localShots++
+        val now = System.currentTimeMillis()
+        if (!matchViewModel.tryConsumeShot(activeGun, now)) return
 
-        // Fire sound, recoil shake, muzzle flash, haptic kick
         audioEngine.playFire(activeGun.id, settings.soundEnabled)
         triggerHaptic(context, settings.hapticsEnabled, (activeGun.recoil * 4).toLong().coerceIn(20L, 70L))
         scope.launch {
@@ -347,26 +455,39 @@ fun GameHudScreen(
             recoilOffset.animateTo(0f, tween(130))
         }
 
-        // Crosshair hit detection against ML Kit Pose skeleton
-        val spreadNorm = (activeGun.spread.toFloat() / 120f) / zoomLevel.coerceAtLeast(1f)
+        // Convert screen-space crosshair center + spread into post-rotation image space matching FILL_CENTER
+        val spreadNorm = (activeGun.spread.toFloat() / 120f) / hudState.zoomLevel.coerceAtLeast(1f)
         val jitterX = (Random.nextFloat() - 0.5f) * spreadNorm * 0.45f
         val jitterY = (Random.nextFloat() - 0.5f) * spreadNorm * 0.45f
-        val cx = (0.5f + jitterX).coerceIn(0f, 1f)
-        val cy = (0.5f + jitterY).coerceIn(0f, 1f)
-
         val pose = currentPose
+        val hitPt = if (pose != null && previewSize.width > 0 && previewSize.height > 0) {
+            val viewX = previewSize.width * (0.5f + jitterX)
+            val viewY = previewSize.height * (0.5f + jitterY)
+            PoseCoordinateMapper.viewToImage(
+                vx = viewX,
+                vy = viewY,
+                imgW = pose.sourceWidth,
+                imgH = pose.sourceHeight,
+                viewW = previewSize.width.toFloat(),
+                viewH = previewSize.height.toFloat(),
+            )
+        } else {
+            android.graphics.PointF((0.5f + jitterX).coerceIn(0f, 1f), (0.5f + jitterY).coerceIn(0f, 1f))
+        }
+
         val eval = if (pose != null && (now - pose.timestampMs) < 900L) {
-            pose.hitTest(cx, cy, spreadNorm)
+            pose.hitTest(hitPt.x, hitPt.y, spreadNorm)
         } else null
 
         if (eval != null) {
             val dealt = (activeGun.damage.toFloat() * eval.zone.multiplier).roundToInt().coerceAtLeast(1)
             val isHead = eval.zone == HitZone.HEAD
-            localHits++
-            lastHitWasHead = isHead
+            val killed = matchViewModel.recordHit(isHead, dealt, isMultiplayer)
             audioEngine.playHitMarker(isHead, settings.soundEnabled)
+            if (killed) {
+                audioEngine.playKill(settings.soundEnabled)
+            }
 
-            // Spawn blood splash OR green optical sparks anchored to the hit body landmark!
             val burst = ParticleFxEngine.spawnSplash(
                 anchorLandmarkId = eval.anchorLandmarkId,
                 hitX = eval.hitX,
@@ -391,47 +512,51 @@ fun GameHudScreen(
             }
 
             if (isMultiplayer && room != null) {
+                matchViewModel.setSyncError(null)
                 onReportMultiplayerShot(
                     dealt,
                     "${profile.name} hit ${eval.zone.label} (-$dealt)",
                     activeGun.id,
                     1,
                     1,
-                )
-            } else {
-                val nextHp = (localTargetHealth - dealt).coerceAtLeast(0)
-                if (nextHp <= 0) {
-                    localKills++
-                    localTargetHealth = 100
-                    audioEngine.playKill(settings.soundEnabled)
-                    killFeedMessage = if (isHead) "HEADSHOT ELIMINATION! ★" else "TARGET ELIMINATED"
-                    scope.launch {
-                        delay(1800L)
-                        killFeedMessage = null
-                    }
-                } else {
-                    localTargetHealth = nextHp
+                ) { errMsg ->
+                    matchViewModel.setSyncError(errMsg)
                 }
             }
-        } else {
-            if (isMultiplayer && room != null) {
-                // Batch miss reporting or lightweight sync on fire
-                if (localShots % 3 == 0) {
-                    onReportMultiplayerShot(0, "", activeGun.id, 3, 0)
+        } else if (isMultiplayer && room != null) {
+            if (matchViewModel.state.value.localShots % 3 == 0) {
+                onReportMultiplayerShot(0, "", activeGun.id, 3, 0) { errMsg ->
+                    matchViewModel.setSyncError(errMsg)
                 }
             }
         }
 
-        if (ammo == 0) {
+        // Check updated ammo (state update is immediate on main thread)
+        if (matchViewModel.state.value.ammo == 0) {
             startReload()
         }
     }
 
-    // Live crosshair lock indicator color
-    val hoveredZone = remember(currentPose, activeGun) {
+    val hoveredZone = remember(currentPose, activeGun, hudState.zoomLevel, previewSize) {
         val p = currentPose
         if (p != null && (System.currentTimeMillis() - p.timestampMs) < 900L) {
-            p.hitTest(0.5f, 0.5f, (activeGun.spread.toFloat() / 120f) / zoomLevel)?.zone
+            val pt = if (previewSize.width > 0 && previewSize.height > 0) {
+                PoseCoordinateMapper.viewToImage(
+                    vx = previewSize.width / 2f,
+                    vy = previewSize.height / 2f,
+                    imgW = p.sourceWidth,
+                    imgH = p.sourceHeight,
+                    viewW = previewSize.width.toFloat(),
+                    viewH = previewSize.height.toFloat(),
+                )
+            } else {
+                android.graphics.PointF(0.5f, 0.5f)
+            }
+            p.hitTest(
+                pt.x,
+                pt.y,
+                ((activeGun.spread.toFloat() / 120f) * settings.aimSensitivity.coerceIn(0.5f, 2.0f)) / hudState.zoomLevel.coerceAtLeast(1f),
+            )?.zone
         } else null
     }
     val reticleColor = when (hoveredZone) {
@@ -441,106 +566,182 @@ fun GameHudScreen(
         null -> OpticalCyan
     }
 
-    val remainingSec = (matchDuration - elapsedSec).coerceAtLeast(0)
-    val timerText = String.format("%02d:%02d", remainingSec / 60, remainingSec % 60)
+    val remainingSec = (hudState.matchDurationSec - hudState.elapsedSec).coerceAtLeast(0)
+    val timerText = String.format(Locale.US, "%02d:%02d", remainingSec / 60, remainingSec % 60)
+    val displayRotation = view.display?.rotation ?: AndroidSurface.ROTATION_0
 
-    Box(
+    val triggerEndMatch: () -> Unit = {
+        if (isBotMatch && matchViewModel.markMatchFinished()) {
+            onFinishBot(
+                hudState.localKills,
+                hudState.localDeaths,
+                hudState.localBotKills,
+                hudState.localShots,
+                hudState.localHits,
+                activeGunId,
+                hudState.elapsedSec,
+            )
+        } else if (!isMultiplayer && matchViewModel.markMatchFinished()) {
+            onFinishPractice(
+                hudState.localKills,
+                0,
+                hudState.localShots,
+                hudState.localHits,
+                activeGunId,
+                hudState.elapsedSec,
+            )
+        } else if (isMultiplayer && room != null && matchViewModel.markMatchFinished()) {
+            onFinishMultiplayer(room)
+        } else {
+            onExit()
+        }
+    }
+
+    // Rebind CameraX cleanly whenever user taps Retry after a camera error
+    val bindCamera: (PreviewView) -> Unit = remember(lifecycleOwner, analysisExecutor, poseDetector) {
+        { previewView ->
+            val rot = previewView.display?.rotation ?: view.display?.rotation ?: AndroidSurface.ROTATION_0
+            matchViewModel.setCameraError(null)
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+            cameraProviderFuture.addListener({
+                try {
+                    val cameraProvider = cameraProviderFuture.get()
+                    if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        matchViewModel.setCameraError("No rear camera found on this device.")
+                        return@addListener
+                    }
+                    val preview = Preview.Builder()
+                        .setTargetRotation(rot)
+                        .build()
+                        .also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                    val analysis = ImageAnalysis.Builder()
+                        .setTargetRotation(rot)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also {
+                            it.setAnalyzer(analysisExecutor, poseDetector)
+                        }
+                    cameraProvider.unbindAll()
+                    previewUseCase = preview
+                    analysisUseCase = analysis
+                    cameraRef = cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis,
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "CameraX bind failed", e)
+                    matchViewModel.setCameraError(e.localizedMessage ?: "Failed to start rear camera.")
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }
+    }
+
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    LaunchedEffect(cameraBindRetryKey) {
+        if (cameraBindRetryKey > 0) {
+            previewViewRef?.let { bindCamera(it) }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianVoid)
             .offset { IntOffset(0, -recoilOffset.value.roundToInt()) },
     ) {
-        // 1. Full-screen CameraX Preview + off-main-thread ML Kit Analyzer
+        val isLandscape = maxWidth > maxHeight
+
+        // 1. Full-screen CameraX Preview + dynamically updated targetRotation
         AndroidView(
             factory = { ctx ->
-                val previewView = PreviewView(ctx).apply {
+                PreviewView(ctx).apply {
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
+                    previewViewRef = this
+                    bindCamera(this)
                 }
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                cameraProviderFuture.addListener({
-                    try {
-                        val cameraProvider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = previewView.surfaceProvider
-                        }
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                            .also {
-                                it.setAnalyzer(analysisExecutor, poseDetector)
-                            }
-                        cameraProvider.unbindAll()
-                        cameraRef = cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            analysis,
-                        )
-                    } catch (_: Exception) {
-                        // Headless preview or camera unavailable
-                    }
-                }, ContextCompat.getMainExecutor(ctx))
-                previewView
             },
-            modifier = Modifier.fillMaxSize(),
+            update = { pv ->
+                val rot = pv.display?.rotation ?: displayRotation
+                previewUseCase?.targetRotation = rot
+                analysisUseCase?.targetRotation = rot
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { previewSize = it },
         )
 
-        // 2. ML Kit Pose Wireframe + Blood/Spark Particle Layer + Dynamic Crosshair
+        // 2. ML Kit Pose Wireframe + Particle Splash + Dynamic Crosshair (mapped to FILL_CENTER!)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-
-            // Optional pose tracking wireframe
             val pose = currentPose
+
             if (settings.skeletonOverlay && pose != null && (System.currentTimeMillis() - pose.timestampMs) < 900L) {
                 for ((aId, bId) in PoseHitDetector.SKELETON_CONNECTIONS) {
                     val a = pose.landmarks[aId] ?: continue
                     val b = pose.landmarks[bId] ?: continue
+                    val pa = PoseCoordinateMapper.imageToView(a.x, a.y, pose.sourceWidth, pose.sourceHeight, w, h)
+                    val pb = PoseCoordinateMapper.imageToView(b.x, b.y, pose.sourceWidth, pose.sourceHeight, w, h)
                     drawLine(
-                        color = OpticalCyan.copy(alpha = 0.45f),
-                        start = Offset(a.x * w, a.y * h),
-                        end = Offset(b.x * w, b.y * h),
+                        color = OpticalCyan.copy(alpha = 0.5f),
+                        start = Offset(pa.x, pa.y),
+                        end = Offset(pb.x, pb.y),
                         strokeWidth = 3f,
                         cap = StrokeCap.Round,
                     )
                 }
                 pose.headCenter?.let { hc ->
+                    val ph = PoseCoordinateMapper.imageToView(hc.x, hc.y, pose.sourceWidth, pose.sourceHeight, w, h)
+                    val scale = maxOf(w / pose.sourceWidth.coerceAtLeast(1f), h / pose.sourceHeight.coerceAtLeast(1f))
+                    val headPx = (pose.headRadius * pose.sourceWidth * scale).coerceAtLeast(22f)
                     drawCircle(
-                        color = TacticalCrimson.copy(alpha = 0.5f),
-                        radius = (pose.headRadius * w).coerceAtLeast(24f),
-                        center = Offset(hc.x * w, hc.y * h),
+                        color = TacticalCrimson.copy(alpha = 0.55f),
+                        radius = headPx,
+                        center = Offset(ph.x, ph.y),
                         style = Stroke(width = 3f),
                     )
                 }
             }
 
-            // Anchored blood splash / green spark droplets following detected body point!
+            // Anchored blood / green spark droplets
             val nowMs = System.currentTimeMillis()
+            val imgW = pose?.sourceWidth ?: w
+            val imgH = pose?.sourceHeight ?: h
             for (p in particles) {
                 val ageFrac = ((nowMs - p.createdAtMs).toFloat() / p.lifetimeMs.toFloat()).coerceIn(0f, 1f)
                 val alpha = (1f - ageFrac * ageFrac).coerceIn(0f, 1f)
-                val px = (p.lastAnchorX + p.offsetX) * w
-                val py = (p.lastAnchorY + p.offsetY) * h
+                val mapped = PoseCoordinateMapper.imageToView(
+                    nx = p.lastAnchorX + p.offsetX,
+                    ny = p.lastAnchorY + p.offsetY,
+                    imgW = imgW,
+                    imgH = imgH,
+                    viewW = w,
+                    viewH = h,
+                )
                 drawCircle(
                     color = p.color.copy(alpha = alpha),
                     radius = p.radiusDp * density * (1f - ageFrac * 0.35f),
-                    center = Offset(px, py),
+                    center = Offset(mapped.x, mapped.y),
                 )
             }
 
-            // Muzzle flash center bloom
+            // Muzzle flash bloom
             if (muzzleFlashAlpha.value > 0.01f) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         listOf(Color.White.copy(alpha = muzzleFlashAlpha.value), AmberWarning.copy(alpha = muzzleFlashAlpha.value * 0.5f), Color.Transparent),
                         center = Offset(w / 2f, h * 0.68f),
-                        radius = w * 0.24f,
+                        radius = minOf(w, h) * 0.28f,
                     ),
-                    radius = w * 0.24f,
+                    radius = minOf(w, h) * 0.28f,
                     center = Offset(w / 2f, h * 0.68f),
                 )
             }
@@ -558,7 +759,7 @@ fun GameHudScreen(
 
             // Hit Marker X flash
             if (hitMarkerAlpha.value > 0.01f) {
-                val hmColor = if (lastHitWasHead) TacticalCrimson else Color.White
+                val hmColor = if (hudState.lastHitWasHead) TacticalCrimson else Color.White
                 val d1 = 12f
                 val d2 = 30f
                 val a = hitMarkerAlpha.value
@@ -583,36 +784,89 @@ fun GameHudScreen(
             )
         }
 
-        // 4. Floating Damage Numbers
-        damagePopups.forEach { pop ->
-            val age = (System.currentTimeMillis() - pop.createdAtMs).toFloat() / pop.lifetimeMs.toFloat()
-            val yRise = (age * 60f).roundToInt()
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset { IntOffset(((pop.x - 0.5f) * 320f).roundToInt(), ((pop.y - 0.5f) * 320f).roundToInt() - 40 - yRise) },
-            ) {
-                Text(
-                    text = pop.text,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = if (pop.isHeadshot) TacticalCrimson else AmberWarning,
-                    fontWeight = FontWeight.Bold,
-                )
+        // 4. Floating Damage Numbers (mapped to FILL_CENTER!)
+        val pose = currentPose
+        if (previewSize.width > 0 && previewSize.height > 0) {
+            val imgW = pose?.sourceWidth ?: previewSize.width.toFloat()
+            val imgH = pose?.sourceHeight ?: previewSize.height.toFloat()
+            damagePopups.forEach { pop ->
+                val age = (System.currentTimeMillis() - pop.createdAtMs).toFloat() / pop.lifetimeMs.toFloat()
+                val pt = PoseCoordinateMapper.imageToView(pop.x, pop.y, imgW, imgH, previewSize.width.toFloat(), previewSize.height.toFloat())
+                val yRise = (age * 60f).roundToInt()
+                Box(
+                    modifier = Modifier.offset {
+                        IntOffset((pt.x - 40f).roundToInt(), (pt.y - 36f).roundToInt() - yRise)
+                    },
+                ) {
+                    Text(
+                        text = pop.text,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (pop.isHeadshot) TacticalCrimson else AmberWarning,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
 
-        // 5. Top HUD Bar (Health, Opponent, Timer, FPS, Exit)
+        // 5. Status / Error Banners (No Camera, Pose Error, Offline, Sync Error)
+        val bannerTopPadding = if (isLandscape) 64.dp else 128.dp
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = bannerTopPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            hudState.cameraError?.let { err ->
+                HudStatusAlertBanner(
+                    message = err,
+                    accent = TacticalCrimson,
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = { cameraBindRetryKey++ },
+                    testTag = "hud_camera_error_banner",
+                )
+            }
+            if (!isOnline && isMultiplayer) {
+                HudStatusAlertBanner(
+                    message = stringResource(R.string.offline_banner),
+                    accent = AmberWarning,
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = onRetryNetwork,
+                    testTag = "hud_offline_banner",
+                )
+            }
+            hudState.syncError?.let { err ->
+                HudStatusAlertBanner(
+                    message = err,
+                    accent = AmberWarning,
+                    actionLabel = "Dismiss",
+                    onAction = { matchViewModel.setSyncError(null) },
+                    testTag = "hud_sync_error_banner",
+                )
+            }
+            hudState.poseError?.let { err ->
+                HudStatusAlertBanner(
+                    message = "Pose tracker: $err",
+                    accent = AmberWarning,
+                    actionLabel = "Dismiss",
+                    onAction = { matchViewModel.setPoseError(null) },
+                    testTag = "hud_pose_error_banner",
+                )
+            }
+        }
+
+        // 6. Adaptive HUD Layout (Portrait vs Landscape!)
+        if (isLandscape) {
+            // --- LANDSCAPE TOP STRIP ---
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Surface(
                     shape = CircleShape,
@@ -620,79 +874,96 @@ fun GameHudScreen(
                     border = BorderStroke(1.dp, SlateBorder),
                 ) {
                     IconButton(
-                        onClick = {
-                            if (!isMultiplayer && !matchFinishedTriggered) {
-                                matchFinishedTriggered = true
-                                onFinishPractice(localKills, 0, localShots, localHits, activeGunId, elapsedSec)
-                            } else if (isMultiplayer && room != null && !matchFinishedTriggered) {
-                                matchFinishedTriggered = true
-                                onFinishMultiplayer(room)
-                            } else {
-                                onExit()
-                            }
-                        },
+                        onClick = { matchViewModel.setPaused(!hudState.isPaused) },
+                        modifier = Modifier.testTag("hud_pause_button"),
+                    ) {
+                        Icon(Icons.Filled.Pause, contentDescription = "Pause Match", tint = AmberWarning)
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = ObsidianVoid.copy(alpha = 0.68f),
+                    border = BorderStroke(1.dp, SlateBorder),
+                ) {
+                    IconButton(
+                        onClick = triggerEndMatch,
                         modifier = Modifier.testTag("hud_end_match_button"),
                     ) {
                         Icon(Icons.Filled.Stop, contentDescription = "End Match", tint = TacticalCrimson)
                     }
                 }
 
-                // Match Score & Timer
-                Surface(
-                    color = ObsidianVoid.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, SlateBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text("$displayMyKills", style = MaterialTheme.typography.titleLarge, color = OpticalCyan)
-                        Text(timerText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onBackground)
-                        if (isMultiplayer) {
-                            Text("$displayOppKills", style = MaterialTheme.typography.titleLarge, color = TacticalCrimson)
-                        }
-                    }
-                }
-
-                // FPS telemetry pill
-                Surface(
-                    color = ObsidianVoid.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, SlateBorder),
-                ) {
-                    Text(
-                        text = "$fps FPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (fps >= 25) SafeEmerald else AmberWarning,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Dual Health Bars (Target + Self)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProfileAvatarBadge(
+                    avatar = myAvatar,
+                    photoUrl = profile.photo,
+                    name = profile.name,
+                    sizeDp = 34,
+                    ringColor = SafeEmerald,
+                )
                 HudHealthBar(
-                    label = if (isMultiplayer) "YOU" else "MODE: PRACTICE",
+                    label = if (isMultiplayer) "YOU" else "PRACTICE",
                     health = displayMyHealth,
                     color = SafeEmerald,
                     modifier = Modifier.weight(1f),
                 )
+
+                Surface(
+                    color = ObsidianVoid.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SlateBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("$displayMyKills", style = MaterialTheme.typography.titleMedium, color = OpticalCyan)
+                        Text(timerText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onBackground)
+                        if (isMultiplayer || isBotMatch) {
+                            Text("$displayOppKills", style = MaterialTheme.typography.titleMedium, color = TacticalCrimson)
+                        }
+                    }
+                }
+
                 HudHealthBar(
                     label = oppName.uppercase(),
                     health = displayOppHealth,
                     color = TacticalCrimson,
                     modifier = Modifier.weight(1f),
                 )
+                if (isMultiplayer || isBotMatch) {
+                    ProfileAvatarBadge(
+                        avatar = oppAvatar,
+                        photoUrl = "",
+                        name = oppName,
+                        sizeDp = 34,
+                        ringColor = if (isBotMatch) AmberWarning else TacticalCrimson,
+                    )
+                }
+
+                Surface(
+                    color = ObsidianVoid.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SlateBorder),
+                ) {
+                    Text(
+                        text = "${hudState.fps} FPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hudState.fps >= 25) SafeEmerald else AmberWarning,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
             }
 
-            // Lock zone pill
-            hoveredZone?.let { zone ->
-                Spacer(modifier = Modifier.height(6.dp))
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // Lock zone & kill feed center-top in landscape
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 60.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                hoveredZone?.let { zone ->
                     Surface(
                         color = reticleColor.copy(alpha = 0.22f),
                         shape = RoundedCornerShape(8.dp),
@@ -702,73 +973,37 @@ fun GameHudScreen(
                             text = "LOCK: ${zone.label} (${zone.multiplier}x)",
                             style = MaterialTheme.typography.labelSmall,
                             color = reticleColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
                 }
-            }
-
-            // Kill feed banner
-            AnimatedVisibility(visible = killFeedMessage != null, enter = fadeIn(), exit = fadeOut()) {
-                killFeedMessage?.let { msg ->
-                    Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                AnimatedVisibility(visible = hudState.killFeedMessage != null, enter = fadeIn(), exit = fadeOut()) {
+                    hudState.killFeedMessage?.let { msg ->
                         Surface(
                             color = TacticalCrimson.copy(alpha = 0.85f),
                             shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         ) {
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             )
                         }
                     }
                 }
             }
-        }
 
-        // 6. Bottom Controls (Weapon Switcher, Ammo/Reload, Zoom, Fire Button)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Reload progress bar
-            if (isReloading) {
-                Surface(
-                    color = ObsidianVoid.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text("RELOADING…", style = MaterialTheme.typography.labelSmall, color = AmberWarning)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { reloadProgress },
-                            color = AmberWarning,
-                            trackColor = SlateCard,
-                            modifier = Modifier
-                                .width(140.dp)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                        )
-                    }
-                }
-            }
-
-            // Owned Weapons Strip
-            Row(
+            // --- LANDSCAPE LEFT RAIL (Ammo + Weapons) ---
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .align(Alignment.BottomStart)
+                    .fillMaxHeight()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = 12.dp, top = 66.dp, bottom = 12.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
             ) {
                 profile.ownedGuns.forEach { gunId ->
                     val selected = gunId == activeGunId
@@ -779,204 +1014,318 @@ fun GameHudScreen(
                         modifier = Modifier
                             .height(48.dp)
                             .clickable {
-                                activeGunId = gunId
+                                matchViewModel.selectGun(gunId, guns)
                                 onSelectGun(gunId)
                             }
                             .testTag("hud_gun_$gunId"),
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                             Text(
                                 text = WeaponCatalog.shortLabel(gunId).uppercase(),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) OpticalCyan else MaterialTheme.colorScheme.onBackground,
                             )
                         }
                     }
                 }
-            }
-
-            // Tactical Action Row: Ammo / Zoom / Reload / FIRE
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Ammo Counter
+                Spacer(modifier = Modifier.height(2.dp))
                 Surface(
                     color = ObsidianVoid.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, if (ammo <= 2) TacticalCrimson else SlateBorder),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (hudState.ammo <= 2) TacticalCrimson else SlateBorder),
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Text(activeGun.name.uppercase(), style = MaterialTheme.typography.labelSmall, color = OpticalCyan)
                         Text(
-                            text = "$ammo / ${activeGun.magSize}",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = if (ammo <= 2) TacticalCrimson else MaterialTheme.colorScheme.onBackground,
+                            text = "${hudState.ammo} / ${activeGun.magSize}",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (hudState.ammo <= 2) TacticalCrimson else MaterialTheme.colorScheme.onBackground,
                         )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // Zoom Toggle
-                    Surface(
-                        color = ObsidianVoid.copy(alpha = 0.78f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, if (zoomLevel > 1f) OpticalCyan else SlateBorder),
-                        modifier = Modifier.size(54.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                zoomLevel = when (zoomLevel) {
-                                    1f -> 2f
-                                    2f -> 3f
-                                    else -> 1f
-                                }
-                            },
-                            modifier = Modifier.testTag("hud_zoom_button"),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Filled.ZoomIn, contentDescription = "Zoom", tint = OpticalCyan, modifier = Modifier.size(18.dp))
-                                Text("${zoomLevel.toInt()}x", style = MaterialTheme.typography.labelSmall, color = OpticalCyan)
-                            }
-                        }
-                    }
-
-                    // Reload Button
-                    Surface(
-                        color = ObsidianVoid.copy(alpha = 0.78f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.8f)),
-                        modifier = Modifier.size(54.dp),
-                    ) {
-                        IconButton(
-                            onClick = { startReload() },
-                            modifier = Modifier.testTag("hud_reload_button"),
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Reload", tint = AmberWarning)
-                        }
-                    }
-
-                    // Primary FIRE Trigger
-                    Surface(
-                        shape = CircleShape,
-                        color = TacticalCrimson.copy(alpha = 0.9f),
-                        border = BorderStroke(3.dp, Color.White.copy(alpha = 0.8f)),
-                        modifier = Modifier
-                            .size(84.dp)
-                            .clip(CircleShape)
-                            .clickable { fireShot() }
-                            .testTag("hud_fire_button"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = stringResource(R.string.fire_label),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                        if (hudState.isReloading) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            LinearProgressIndicator(
+                                progress = { hudState.reloadProgress },
+                                color = AmberWarning,
+                                trackColor = SlateCard,
+                                modifier = Modifier
+                                    .width(84.dp)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
                             )
                         }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun HudHealthBar(label: String, health: Int, color: Color, modifier: Modifier = Modifier) {
-    Surface(
-        color = ObsidianVoid.copy(alpha = 0.68f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, SlateBorder),
-        modifier = modifier,
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                Text("$health HP", style = MaterialTheme.typography.labelSmall, color = color)
-            }
-            Spacer(modifier = Modifier.height(3.dp))
-            LinearProgressIndicator(
-                progress = { (health / 100f).coerceIn(0f, 1f) },
-                color = color,
-                trackColor = SlateCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CameraPermissionGate(
-    onGrantClick: () -> Unit,
-    onBackClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianVoid)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            color = SlateCard,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, SlateBorder),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+            // --- LANDSCAPE RIGHT RAIL (Zoom, Reload, FIRE) ---
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(end = 14.dp, bottom = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Filled.CameraAlt, contentDescription = "Camera", tint = OpticalCyan, modifier = Modifier.size(52.dp))
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(stringResource(R.string.camera_permission_title), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HudZoomButton(zoomLevel = hudState.zoomLevel, onClick = matchViewModel::cycleZoom)
+                    HudReloadButton(onClick = ::startReload)
+                }
+                HudFireButton(onClick = ::fireShot, sizeDp = 82)
+            }
+        } else {
+            // --- PORTRAIT TOP HUD BAR ---
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = ObsidianVoid.copy(alpha = 0.68f),
+                            border = BorderStroke(1.dp, SlateBorder),
+                        ) {
+                            IconButton(
+                                onClick = { matchViewModel.setPaused(!hudState.isPaused) },
+                                modifier = Modifier.testTag("hud_pause_button"),
+                            ) {
+                                Icon(Icons.Filled.Pause, contentDescription = "Pause Match", tint = AmberWarning)
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = ObsidianVoid.copy(alpha = 0.68f),
+                            border = BorderStroke(1.dp, SlateBorder),
+                        ) {
+                            IconButton(
+                                onClick = triggerEndMatch,
+                                modifier = Modifier.testTag("hud_end_match_button"),
+                            ) {
+                                Icon(Icons.Filled.Stop, contentDescription = "End Match", tint = TacticalCrimson)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = ObsidianVoid.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("$displayMyKills", style = MaterialTheme.typography.titleLarge, color = OpticalCyan)
+                            Text(timerText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onBackground)
+                            if (isMultiplayer || isBotMatch) {
+                                Text("$displayOppKills", style = MaterialTheme.typography.titleLarge, color = TacticalCrimson)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = ObsidianVoid.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                    ) {
+                        Text(
+                            text = "${hudState.fps} FPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hudState.fps >= 25) SafeEmerald else AmberWarning,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.camera_permission_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(22.dp))
-                Button(
-                    onClick = onGrantClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = OpticalCyan, contentColor = ObsidianVoid),
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProfileAvatarBadge(
+                        avatar = myAvatar,
+                        photoUrl = profile.photo,
+                        name = profile.name,
+                        sizeDp = 34,
+                        ringColor = SafeEmerald,
+                    )
+                    HudHealthBar(
+                        label = if (isMultiplayer || isBotMatch) "YOU" else "MODE: PRACTICE",
+                        health = displayMyHealth,
+                        color = SafeEmerald,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HudHealthBar(
+                        label = oppName.uppercase(),
+                        health = displayOppHealth,
+                        color = TacticalCrimson,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isMultiplayer || isBotMatch) {
+                        ProfileAvatarBadge(
+                            avatar = oppAvatar,
+                            photoUrl = "",
+                            name = oppName,
+                            sizeDp = 34,
+                            ringColor = if (isBotMatch) AmberWarning else TacticalCrimson,
+                        )
+                    }
+                }
+
+                hoveredZone?.let { zone ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Surface(
+                            color = reticleColor.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, reticleColor),
+                        ) {
+                            Text(
+                                text = "LOCK: ${zone.label} (${zone.multiplier}x)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = reticleColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = hudState.killFeedMessage != null, enter = fadeIn(), exit = fadeOut()) {
+                    hudState.killFeedMessage?.let { msg ->
+                        Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                            Surface(
+                                color = TacticalCrimson.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- PORTRAIT BOTTOM CONTROLS ---
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (hudState.isReloading) {
+                    Surface(
+                        color = ObsidianVoid.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Text("RELOADING…", style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { hudState.reloadProgress },
+                                color = AmberWarning,
+                                trackColor = SlateCard,
+                                modifier = Modifier
+                                    .width(140.dp)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                            )
+                        }
+                    }
+                }
+
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("grant_camera_button"),
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(stringResource(R.string.grant_camera), style = MaterialTheme.typography.labelLarge)
+                    profile.ownedGuns.forEach { gunId ->
+                        val selected = gunId == activeGunId
+                        Surface(
+                            color = if (selected) OpticalCyan.copy(alpha = 0.25f) else ObsidianVoid.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, if (selected) OpticalCyan else SlateBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clickable {
+                                    matchViewModel.selectGun(gunId, guns)
+                                    onSelectGun(gunId)
+                                }
+                                .testTag("hud_gun_$gunId"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                Text(
+                                    text = WeaponCatalog.shortLabel(gunId).uppercase(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) OpticalCyan else MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                IconButton(onClick = onBackClick, modifier = Modifier.testTag("camera_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = ObsidianVoid.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, if (hudState.ammo <= 2) TacticalCrimson else SlateBorder),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(activeGun.name.uppercase(), style = MaterialTheme.typography.labelSmall, color = OpticalCyan)
+                            Text(
+                                text = "${hudState.ammo} / ${activeGun.magSize}",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = if (hudState.ammo <= 2) TacticalCrimson else MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        HudZoomButton(zoomLevel = hudState.zoomLevel, onClick = matchViewModel::cycleZoom)
+                        HudReloadButton(onClick = ::startReload)
+                        HudFireButton(onClick = ::fireShot, sizeDp = 84)
+                    }
                 }
             }
         }
-    }
-}
 
-private fun triggerHaptic(context: Context, enabled: Boolean, durationMs: Long) {
-    if (!enabled) return
-    try {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        if (hudState.isPaused) {
+            MatchPauseOverlay(
+                isMultiplayer = isMultiplayer,
+                soundEnabled = settings.soundEnabled,
+                hapticsEnabled = settings.hapticsEnabled,
+                onToggleSound = onToggleSound,
+                onToggleHaptics = onToggleHaptics,
+                onResume = { matchViewModel.setPaused(false) },
+                onEndMatch = {
+                    matchViewModel.setPaused(false)
+                    triggerEndMatch()
+                },
+            )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator?.vibrate(durationMs)
-        }
-    } catch (_: Exception) {
     }
 }

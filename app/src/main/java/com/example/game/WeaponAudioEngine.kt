@@ -86,6 +86,52 @@ class WeaponAudioEngine {
         }
     }
 
+    fun playExplosion(isHeavy: Boolean, enabled: Boolean) {
+        if (!enabled) return
+        scope.launch {
+            val dur = if (isHeavy) 0.52 else 0.36
+            val count = (sampleRate * dur).toInt()
+            val out = ShortArray(count)
+            var phase = 0.0
+            for (i in 0 until count) {
+                val t = i.toDouble() / sampleRate
+                val env = exp(-t * (if (isHeavy) 5.2 else 7.4))
+                val freq = ((if (isHeavy) 125.0 else 160.0) - 92.0 * (t / dur)).coerceAtLeast(32.0)
+                phase += 2.0 * PI * freq / sampleRate
+                val sub = sin(phase)
+                val crackle = Random.nextDouble(-1.0, 1.0) * exp(-t * 4.0)
+                val sample = (sub * 0.45 + crackle * 0.72) * env * (if (isHeavy) 0.96 else 0.86)
+                out[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
+            }
+            playPcm(out)
+        }
+    }
+
+    fun playWaveClear(enabled: Boolean) {
+        if (!enabled) return
+        scope.launch {
+            val count = (sampleRate * 0.42).toInt()
+            val out = ShortArray(count)
+            for (i in 0 until count) {
+                val t = i.toDouble() / sampleRate
+                val freq = when {
+                    t < 0.12 -> 523.25 // C5
+                    t < 0.24 -> 659.25 // E5
+                    else -> 783.99     // G5
+                }
+                val segT = when {
+                    t < 0.12 -> t
+                    t < 0.24 -> t - 0.12
+                    else -> t - 0.24
+                }
+                val env = exp(-segT * 10.0)
+                val s = sin(2.0 * PI * freq * t) * env * 0.50
+                out[i] = (s * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
+            }
+            playPcm(out)
+        }
+    }
+
     private fun synthShot(
         durationSec: Double,
         baseFreq: Double,

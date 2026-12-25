@@ -1,6 +1,7 @@
 package com.example.game
 
 import android.graphics.PointF
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -26,6 +27,8 @@ data class DetectedPoseTarget(
     val boundingTop: Float,
     val boundingRight: Float,
     val boundingBottom: Float,
+    val sourceWidth: Float,
+    val sourceHeight: Float,
     val timestampMs: Long,
 ) {
     /**
@@ -137,6 +140,7 @@ data class HitEvaluation(
 class PoseHitDetector(
     private val onPoseUpdated: (DetectedPoseTarget?) -> Unit,
     private val onFpsMeasured: (Int) -> Unit,
+    private val onError: (String?) -> Unit = {},
 ) : ImageAnalysis.Analyzer {
 
     private val detector = PoseDetection.getClient(
@@ -172,10 +176,13 @@ class PoseHitDetector(
         detector.process(inputImage)
             .addOnSuccessListener { pose ->
                 val target = extractTarget(pose, imgW, imgH)
+                onError(null)
                 onPoseUpdated(target)
                 tickFps()
             }
-            .addOnFailureListener {
+            .addOnFailureListener { err ->
+                Log.w(TAG, "ML Kit pose detection failed", err)
+                onError(err.localizedMessage ?: "Pose detection error")
                 onPoseUpdated(null)
             }
             .addOnCompleteListener {
@@ -249,6 +256,8 @@ class PoseHitDetector(
             boundingTop = minY,
             boundingRight = maxX,
             boundingBottom = maxY,
+            sourceWidth = width,
+            sourceHeight = height,
             timestampMs = System.currentTimeMillis(),
         )
     }
@@ -256,11 +265,13 @@ class PoseHitDetector(
     fun close() {
         try {
             detector.close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to close pose detector cleanly", e)
         }
     }
 
     companion object {
+        private const val TAG = "PoseHitDetector"
         val SKELETON_CONNECTIONS = listOf(
             PoseLandmark.LEFT_SHOULDER to PoseLandmark.RIGHT_SHOULDER,
             PoseLandmark.LEFT_SHOULDER to PoseLandmark.LEFT_ELBOW,
@@ -274,6 +285,60 @@ class PoseHitDetector(
             PoseLandmark.LEFT_KNEE to PoseLandmark.LEFT_ANKLE,
             PoseLandmark.RIGHT_HIP to PoseLandmark.RIGHT_KNEE,
             PoseLandmark.RIGHT_KNEE to PoseLandmark.RIGHT_ANKLE,
+        )
+    }
+}
+
+/**
+ * Maps normalized image coordinates (0..1, post-rotation) to/from a view using
+ * PreviewView.ScaleType.FILL_CENTER so overlays and crosshair hit tests stay aligned
+ * in both portrait and landscape aspect ratios.
+ */
+object PoseCoordinateMapper {
+    fun imageToView(
+        nx: Float,
+        ny: Float,
+        imgW: Float,
+        imgH: Float,
+        viewW: Float,
+        viewH: Float,
+    ): PointF {
+        if (imgW <= 0f || imgH <= 0f || viewW <= 0f || viewH <= 0f) {
+            return PointF(nx * viewW, ny * viewH)
+        }
+        val scale = maxOf(viewW / imgW, viewH / imgH)
+        val scaledW = imgW * scale
+        val scaledH = imgH * scale
+        val offsetX = (viewW - scaledW) / 2f
+        val offsetY = (viewH - scaledH) / 2f
+        return PointF(
+            nx * scaledW + offsetX,
+            ny * scaledH + offsetY,
+        )
+    }
+
+    fun viewToImage(
+        vx: Float,
+        vy: Float,
+        imgW: Float,
+        imgH: Float,
+        viewW: Float,
+        viewH: Float,
+    ): PointF {
+        if (imgW <= 0f || imgH <= 0f || viewW <= 0f || viewH <= 0f) {
+            return PointF(
+                (vx / viewW.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                (vy / viewH.coerceAtLeast(1f)).coerceIn(0f, 1f),
+            )
+        }
+        val scale = maxOf(viewW / imgW, viewH / imgH)
+        val scaledW = imgW * scale
+        val scaledH = imgH * scale
+        val offsetX = (viewW - scaledW) / 2f
+        val offsetY = (viewH - scaledH) / 2f
+        return PointF(
+            ((vx - offsetX) / scaledW).coerceIn(0f, 1f),
+            ((vy - offsetY) / scaledH).coerceIn(0f, 1f),
         )
     }
 }
